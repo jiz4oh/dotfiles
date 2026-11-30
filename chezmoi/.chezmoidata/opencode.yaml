@@ -47,10 +47,14 @@ opencode:
 
     # The official ponytail plugin (plugins.toml) injects the ruleset every turn;
     # hide its `ponytail` skill from agents so they don't load the same rules again.
+    # ponytail-debt/gain/help are plugin-registered too and never model-loaded.
     permissions:
       - action: skill
         resource: ponytail
         effect: deny
+      - { action: skill, resource: ponytail-debt, effect: deny }
+      - { action: skill, resource: ponytail-gain, effect: deny }
+      - { action: skill, resource: ponytail-help, effect: deny }
 
       # Common read-only shell — no approval. Keep patterns narrow; last/first
       # match depends on OpenCode ruleset order, so list specific allows only
