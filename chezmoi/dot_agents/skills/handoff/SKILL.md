@@ -1,6 +1,7 @@
 ---
 name: handoff
 description: Find, inspect, recover, resume, or transfer coding-agent sessions across Codex, Pi Agent, OpenCode, Claude Code, and other CatchUp-supported agents. Provides a unified cross-agent session chooser, exact-session pinning, safe transcript loading, current-agent recovery, clean/native fork selection, and Git/AGENTS.md state reconstruction. Use for requests such as "接手上一个会话", "继续之前的任务", "把刚才 Codex 切到 Pi", "把之前 Pi 的会话接到当前 Codex", or "resume the previous session here".
+disable-model-invocation: true
 ---
 
 # Handoff
