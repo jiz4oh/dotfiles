@@ -85,7 +85,8 @@ bin/role-payload
 .agents/hooks
 .agents/hooks/**
 .aider.conf.yml
-.claude/skills
+.claude/
+.gemini/
 .config/opencode
 .config/opencode/**
 .codex
