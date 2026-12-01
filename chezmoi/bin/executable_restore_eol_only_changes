@@ -1,88 +1,159 @@
-#!/usr/bin/env python3
-"""Restore staged lines whose text is unchanged and only line endings differ."""
+#!/usr/bin/env ruby
+# frozen_string_literal: true
 
-import difflib
-import pathlib
-import subprocess
-import sys
+require "open3"
 
+# Restores staged lines whose text is unchanged and only line endings differ.
+# Extra arguments (e.g. --base from the amend hook) are ignored: HEAD is the
+# only baseline that cannot pick up changes from the parent commit.
+class EolOnlyCleanup
+  def run
+    return unless head_commit? && !merge_in_progress?
 
-def git(*args, input_data=None):
-    return subprocess.run(["git", *args], input=input_data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True).stdout
+    fixes = staged_paths.map { |path| build_fix(path) }.compact
+    return if fixes.empty?
 
+    fixes.each { |fix| apply(fix) }
 
-def content(line):
-    if line.endswith(b"\r\n"):
-        return line[:-2]
-    if line.endswith((b"\n", b"\r")):
-        return line[:-1]
-    return line
+    puts "Restored EOL-only staged changes:"
+    fixes.each { |fix| puts "#{fix[:path]}: #{fix[:changes]} line(s)" }
+  rescue StandardError => e
+    warn "pre-commit EOL cleanup failed: #{e.message}"
+    exit 1
+  end
 
+  private
 
-def revision_exists(revision):
-    return not subprocess.run(
-        ["git", "rev-parse", "--verify", f"{revision}^{{commit}}"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    ).returncode
+  def build_fix(path)
+    staged = cat_file(":#{path}")
+    raise "cannot read staged version of #{path}" unless staged
 
+    base = cat_file("HEAD:#{path}")
+    return if base.nil? || base == staged || base.include?("\0") || staged.include?("\0")
 
-def main():
-    if not revision_exists("HEAD"):
-        return
+    base_lines = base.lines
+    staged_lines = staged.lines
+    corrected = staged_lines.dup
+    changes = 0
 
-    # Use the current commit as the only baseline. Comparing against HEAD^
-    # also scans changes from the parent commit and can restage unrelated EOL changes.
-    base_revision = "HEAD"
-    root = pathlib.Path(git("rev-parse", "--show-toplevel").decode().strip())
-    paths = {
-        path.decode()
-        for path in git("diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR", base_revision).split(b"\0")
-        if path
-    }
-    fixed = []
+    equal_line_pairs(path, base_lines.size, staged_lines.size).each do |base_index, staged_index|
+      base_line = base_lines[base_index]
+      next if base_line == corrected[staged_index]
+      next unless content(base_line) == content(corrected[staged_index])
 
-    for path in sorted(paths):
-        staged = git("show", f":{path}").splitlines(keepends=True)
-        corrected = list(staged)
-        changes = 0
+      corrected[staged_index] = base_line
+      changes += 1
+    end
 
-        if subprocess.run(["git", "cat-file", "-e", f"{base_revision}:{path}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
-            continue
+    # `--ignore-cr-at-eol` still reports a missing or added final newline as a
+    # change, so align the last lines separately when only that differs.
+    if base_lines.size == staged_lines.size && !base_lines.empty? &&
+       base_lines.last != corrected.last &&
+       content(base_lines.last) == content(corrected.last)
+      corrected[-1] = base_lines.last
+      changes += 1
+    end
 
-        base = git("show", f"{base_revision}:{path}").splitlines(keepends=True)
-        matcher = difflib.SequenceMatcher(a=[content(line) for line in base], b=[content(line) for line in corrected], autojunk=False)
+    return if changes.zero?
 
-        for tag, base_start, base_end, staged_start, staged_end in matcher.get_opcodes():
-            if tag != "equal":
-                continue
-            for base_index, staged_index in zip(range(base_start, base_end), range(staged_start, staged_end)):
-                if base[base_index] != corrected[staged_index] and content(base[base_index]) == content(corrected[staged_index]):
-                    corrected[staged_index] = base[base_index]
-                    changes += 1
+    mode = file_mode(path)
+    return unless mode
 
-        if not changes:
-            continue
+    {path: path, mode: mode, staged: staged, blob: corrected.join, changes: changes}
+  end
 
-        worktree_path = root / path
-        staged_blob = b"".join(staged)
-        if worktree_path.read_bytes() != staged_blob:
-            raise RuntimeError(f"{path} has unstaged changes; stage the whole file before committing")
+  def apply(fix)
+    worktree_path = File.join(repo_root, fix[:path])
+    if File.binread(worktree_path) != fix[:staged]
+      raise "#{fix[:path]} has unstaged changes; stage the whole file before committing"
+    end
 
-        mode = git("ls-files", "-s", "--", path).decode().split()[0]
-        corrected_blob = b"".join(corrected)
-        blob = git("hash-object", "-w", "--stdin", input_data=corrected_blob).decode().strip()
-        git("update-index", "--cacheinfo", f"{mode},{blob},{path}")
-        worktree_path.write_bytes(corrected_blob)
-        fixed.append(f"{path}: {changes} line(s)")
+    blob = git("hash-object", "-w", "--stdin", stdin: fix[:blob]).strip
+    git("update-index", "--cacheinfo", "#{fix[:mode]},#{blob},#{fix[:path]}")
+    File.binwrite(worktree_path, fix[:blob])
+  end
 
-    if fixed:
-        print("Restored EOL-only staged changes:\n" + "\n".join(fixed))
+  # Pairs of [base index, staged index] lines that git considers unchanged
+  # when ignoring CR at end of line.
+  def equal_line_pairs(path, base_count, staged_count)
+    pairs = []
+    base_index = 0
+    staged_index = 0
 
+    diff_hunks(path).each do |old_count, new_start, new_count|
+      equal_before = new_count.zero? ? new_start : new_start - 1
+      while staged_index < equal_before && staged_index < staged_count && base_index < base_count
+        pairs << [base_index, staged_index]
+        base_index += 1
+        staged_index += 1
+      end
 
-if __name__ == "__main__":
-    try:
-        main()
-    except Exception as error:
-        print(f"pre-commit EOL cleanup failed: {error}", file=sys.stderr)
-        sys.exit(1)
+      base_index += old_count
+      staged_index += new_count
+    end
+
+    while staged_index < staged_count && base_index < base_count
+      pairs << [base_index, staged_index]
+      base_index += 1
+      staged_index += 1
+    end
+
+    pairs
+  end
+
+  # [[old_count, new_start, new_count], ...] for each real (non-EOL) change.
+  def diff_hunks(path)
+    diff = git("diff", "--cached", "--unified=0", "--ignore-cr-at-eol",
+               "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
+               "--", path)
+
+    diff.each_line.map do |line|
+      match = /\A@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.match(line)
+      [match[1].to_i, match[2].to_i, match[3].to_i] if match
+    end.compact
+  end
+
+  def staged_paths
+    git("diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR").split("\0")
+  end
+
+  def file_mode(path)
+    mode = git("ls-files", "-s", "-z", "--", path).split(" ", 2).first
+    mode if %w[100644 100755].include?(mode)
+  end
+
+  def content(line)
+    line.sub(/(?:\r\n|\n|\r)\z/, "")
+  end
+
+  def repo_root
+    @repo_root ||= git("rev-parse", "--show-toplevel").strip
+  end
+
+  def head_commit?
+    git_ok?("rev-parse", "--verify", "-q", "HEAD")
+  end
+
+  def merge_in_progress?
+    git_ok?("rev-parse", "--verify", "-q", "MERGE_HEAD")
+  end
+
+  def git_ok?(*args)
+    _out, _err, status = Open3.capture3("git", *args)
+    status.success?
+  end
+
+  def cat_file(revision)
+    stdout, _stderr, status = Open3.capture3("git", "cat-file", "blob", revision, binmode: true)
+    stdout if status.success?
+  end
+
+  def git(*args, stdin: "")
+    stdout, stderr, status = Open3.capture3("git", *args, stdin_data: stdin, binmode: true)
+    raise "git #{args.join(" ")} failed: #{stderr.strip}" unless status.success?
+
+    stdout
+  end
+end
+
+EolOnlyCleanup.new.run
