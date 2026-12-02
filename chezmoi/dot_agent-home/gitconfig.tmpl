@@ -1,10 +1,7 @@
-{{- $agentAuth := get . "agentAuth" | default dict -}}
-{{- $botName := get $agentAuth "botName" | default "agent-jiz4oh[bot]" -}}
-{{- $botEmail := get $agentAuth "botEmail" | default "363808069+agent-jiz4oh[bot]@users.noreply.github.com" -}}
 # 由 chezmoi 管理：Agent 专用 Git 配置（通过 GIT_CONFIG_GLOBAL 生效，不影响人类日常 ~/.gitconfig）。
 [user]
-	name = {{ $botName }}
-	email = {{ $botEmail }}
+	name = jiz4oh
+	email = git@jiz4oh.com
 
 [core]
 	excludesfile = {{ .chezmoi.homeDir }}/.gitignore
@@ -38,3 +35,6 @@
 [url "https://github.com/"]
 	insteadOf = git@github.com:
 	insteadOf = ssh://git@github.com/
+
+[include]
+	path = {{ .chezmoi.homeDir }}/.gitconfig.local
