@@ -70,6 +70,14 @@ class AgentBrokerSecurityTest(unittest.TestCase):
         )
         self.assertIs(cleaned["auto_approve"], False)
 
+    def test_parse_ssh_host_aliases_ignores_wildcards_and_secrets(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = Path(td) / "config"
+            cfg.write_text(
+                "# comment\nHost omarchy prod-1\n  IdentityFile /etc/secret\nHost *\n  BatchMode yes\nHost *.internal\n"
+            )
+            self.assertEqual(BROKER.parse_ssh_host_aliases(cfg), ["omarchy", "prod-1"])
+
     def test_auto_approve_propose_merge_and_unauthorized_callback(self):
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)

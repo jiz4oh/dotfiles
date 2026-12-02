@@ -73,6 +73,7 @@ def load_env_file(path: Path) -> dict[str, str]:
         "BROKER_SHARED_SECRET",
         "BROKER_POLICY_FILE",
         "BROKER_LOCAL_POLICY_FILE",
+        "BROKER_STAGING_DIR",
         "BROKER_AUDIT_LOG",
         "BROKER_DEFAULT_TIMEOUT",
         "GH_TOKEN",
@@ -103,6 +104,33 @@ def load_merged_policy(base_path: Path, local_path: Path) -> dict[str, dict[str,
     # Static chezmoi-managed baseline actions cannot be shadowed by local overrides.
     merged.update(base_actions)
     return merged
+
+
+def parse_ssh_host_aliases(ssh_config_path: Path | None = None) -> list[str]:
+    """Return non-wildcard Host aliases from the broker user's ~/.ssh/config.
+
+    Exposes only host alias names (never IdentityFile, IP, or credentials) so
+    agents know which host aliases work directly with `ssh <host>` / `scp`.
+    """
+    path = ssh_config_path or (Path.home() / ".ssh" / "config")
+    if not path.is_file():
+        return []
+    aliases: list[str] = []
+    seen: set[str] = set()
+    for raw_line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        if len(parts) < 2 or parts[0].lower() != "host":
+            continue
+        for token in parts[1:]:
+            if any(ch in token for ch in ("*", "?", "!")):
+                continue
+            if token not in seen:
+                seen.add(token)
+                aliases.append(token)
+    return aliases
 
 
 def _extract_placeholders(text: str) -> set[str]:
@@ -394,6 +422,7 @@ class BrokerState:
         self.cfg = cfg
         self.policy_path = Path(cfg.get("BROKER_POLICY_FILE", str(DEFAULT_POLICY_FILE)))
         self.local_policy_path = Path(cfg.get("BROKER_LOCAL_POLICY_FILE", str(DEFAULT_LOCAL_POLICY_FILE)))
+        self.staging_dir = cfg.get("BROKER_STAGING_DIR", "").strip()
         self.audit_log = Path(cfg.get("BROKER_AUDIT_LOG", str(DEFAULT_AUDIT_LOG)))
         self.shared_secret = cfg.get("BROKER_SHARED_SECRET", "")
         self.default_timeout = int(cfg.get("BROKER_DEFAULT_TIMEOUT", "300"))
@@ -699,7 +728,13 @@ def make_handler(state: BrokerState) -> type[BaseHTTPRequestHandler]:
                         }
                         for name, spec in actions.items()
                     }
-                    self._send_json(200, {"actions": summary})
+                    payload: dict[str, Any] = {
+                        "actions": summary,
+                        "known_hosts": parse_ssh_host_aliases(),
+                    }
+                    if state.staging_dir:
+                        payload["staging_dir"] = state.staging_dir
+                    self._send_json(200, payload)
                 except Exception as exc:
                     self._send_json(500, {"error": str(exc)})
                 return

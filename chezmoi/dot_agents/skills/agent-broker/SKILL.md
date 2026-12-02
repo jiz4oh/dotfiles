@@ -19,12 +19,14 @@ description: 当遇到权限不足、缺少 SSH/部署密钥、准备把高危�
 
 ## 2. 遇到缺权限时的标准动作（不要直接甩给用户手动跑）
 
-1. **先查白名单**：
+1. **先查白名单与可用主机/中转目录**：
    ```bash
    ~/bin/agent-approve list
    ```
    - `auto_approve: true` 的只读诊断动作会直接执行并记审计日志，不弹 TG。
    - `auto_approve: false` 的写操作会发 Telegram 卡片等待用户点击 Approve。
+   - **`known_hosts`**：Broker 已内置好 SSH 别名、端口与私钥（如 `omarchy`）。发起 `ssh` / `scp` 类 `propose` 时**直接写主机别名（如 `ssh omarchy ...`、`scp ... omarchy:...`），不要手猜 `-i` 私钥路径、端口或 IP**。
+   - **`staging_dir`**：Broker 运行在独立用户 + `PrivateTmp=yes` 下，**不要把待上传文件放 `/tmp`**；统一放到 `staging_dir`（如 `/var/lib/agent-broker-stage/<子目录>`，确保文件对同组可读 `chmod a+r`）再由 `scp` 上传。
 
 2. **已有对应动作 → 直接申请执行**：
    ```bash
