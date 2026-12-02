@@ -78,6 +78,7 @@ bin/agent-broker
 .config/agent-broker
 .config/agent-broker/**
 bin/git-credential-github-app
+bin/agent-auth-sync
 bin/agent-run
 bin/agent-approve
 bin/agent-broker
