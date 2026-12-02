@@ -59,8 +59,9 @@ def api_call(base_url: str, path: str, secret: str, payload: dict | None = None,
         method="POST" if payload is not None else "GET",
         headers=headers,
     )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             return resp.status, json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         raw = exc.read().decode("utf-8", errors="replace")
