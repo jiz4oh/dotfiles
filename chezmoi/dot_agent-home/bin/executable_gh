@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Transparent gh wrapper for isolated agent sessions.
-# Fetches a fresh 1h GitHub App installation token on every invocation so
-# long-running daemons (opencode, t3) never hold a stale GH_TOKEN.
+# - Fetches a fresh 1h GitHub App installation token on every invocation
+# - Blocks high-risk GitHub mutations (pr merge, release create, repo delete)
+#   unless executed by agent-broker itself (AGENT_BROKER_EXEC=1)
 set -euo pipefail
 
 AGENT_BIN="${AGENT_HOME:-$HOME/.agent-home}/bin"
@@ -18,8 +19,20 @@ if [ -z "$real_gh" ]; then
   exit 127
 fi
 
+if [ "${AGENT_BROKER_EXEC:-}" != "1" ]; then
+  case "${1:-} ${2:-}" in
+    "pr merge"|"release create"|"release delete"|"repo delete")
+      cat >&2 <<EOF
+[agent-auth] Blocked high-risk gh command: gh ${1:-} ${2:-}.
+- Use \`~/bin/agent-approve list\` / \`~/bin/agent-approve request\` (e.g. gh-merge-pr, gh-create-release) for Telegram approval instead of running it directly.
+EOF
+      exit 126
+      ;;
+  esac
+fi
+
 if [ -z "${GH_TOKEN:-}" ] && command -v git-credential-github-app >/dev/null 2>&1; then
-  if token="$(git-credential-github-app token 2>/dev/null)" && [ -n "$token" ]; then
+  if token="$(git-credential-github-app token)" && [ -n "$token" ]; then
     export GH_TOKEN="$token"
   fi
 fi

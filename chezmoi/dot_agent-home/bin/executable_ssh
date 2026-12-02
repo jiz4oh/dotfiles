@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Agent ssh shim: blocks direct SSH in agent sessions and guides the agent to
+# request Telegram approval via ~/bin/agent-approve. Bypassed when executed by
+# agent-broker itself (AGENT_BROKER_EXEC=1).
+set -euo pipefail
+
+AGENT_BIN="${AGENT_HOME:-$HOME/.agent-home}/bin"
+clean_path=""
+IFS=: read -r -a _parts <<< "${PATH:-}"
+for _p in "${_parts[@]}"; do
+  [ "$_p" = "$AGENT_BIN" ] && continue
+  clean_path="${clean_path:+$clean_path:}$_p"
+done
+
+if [ "${AGENT_BROKER_EXEC:-}" = "1" ]; then
+  real_ssh="$(PATH="$clean_path" command -v ssh || true)"
+  [ -n "$real_ssh" ] || { echo "agent-home/bin/ssh: real ssh not found" >&2; exit 127; }
+  exec "$real_ssh" "$@"
+fi
+
+cat >&2 <<'EOF'
+[agent-auth] Direct SSH is disabled in agent sessions.
+- Run `~/bin/agent-approve list` to see allowlisted remote deploy/ops actions.
+- If this is a recurring deploy/ops command not yet listed, propose it via `~/bin/agent-approve propose` (see agent-broker skill) instead of asking the user to run SSH manually.
+EOF
+exit 126

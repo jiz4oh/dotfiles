@@ -469,6 +469,7 @@ class BrokerState:
 
     def _action_env(self) -> dict[str, str]:
         env = os.environ.copy()
+        env["AGENT_BROKER_EXEC"] = "1"
         for key in ("GH_TOKEN", "GITHUB_TOKEN"):
             if self.cfg.get(key):
                 env[key] = self.cfg[key]

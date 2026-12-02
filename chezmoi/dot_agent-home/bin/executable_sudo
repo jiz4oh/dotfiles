@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Agent sudo shim: blocks direct sudo in agent sessions and guides to agent-approve.
+set -euo pipefail
+
+AGENT_BIN="${AGENT_HOME:-$HOME/.agent-home}/bin"
+clean_path=""
+IFS=: read -r -a _parts <<< "${PATH:-}"
+for _p in "${_parts[@]}"; do
+  [ "$_p" = "$AGENT_BIN" ] && continue
+  clean_path="${clean_path:+$clean_path:}$_p"
+done
+
+if [ "${AGENT_BROKER_EXEC:-}" = "1" ]; then
+  real_sudo="$(PATH="$clean_path" command -v sudo || true)"
+  [ -n "$real_sudo" ] || { echo "agent-home/bin/sudo: real sudo not found" >&2; exit 127; }
+  exec "$real_sudo" "$@"
+fi
+
+cat >&2 <<'EOF'
+[agent-auth] Direct sudo is disabled in agent sessions.
+- Use `~/bin/agent-approve list` or `~/bin/agent-approve propose` to request Telegram approval for privileged operations (see agent-broker skill).
+EOF
+exit 126

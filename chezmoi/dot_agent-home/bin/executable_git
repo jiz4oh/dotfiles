@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Agent git shim: passes normal git commands straight through; blocks high-risk
+# pushes (main/master/release/prod, --force, tags) and guides the agent to
+# ~/bin/agent-approve instead of asking the user to run commands manually.
+set -euo pipefail
+
+AGENT_BIN="${AGENT_HOME:-$HOME/.agent-home}/bin"
+clean_path=""
+IFS=: read -r -a _parts <<< "${PATH:-}"
+for _p in "${_parts[@]}"; do
+  [ "$_p" = "$AGENT_BIN" ] && continue
+  clean_path="${clean_path:+$clean_path:}$_p"
+done
+
+real_git="$(PATH="$clean_path" command -v git || true)"
+if [ -z "$real_git" ]; then
+  echo "agent-home/bin/git: real git binary not found in PATH" >&2
+  exit 127
+fi
+
+if [ "${AGENT_BROKER_EXEC:-}" = "1" ]; then
+  exec "$real_git" "$@"
+fi
+
+# Find git subcommand (skip global flags like -C <dir>, -c k=v, --git-dir=...)
+subcmd=""
+subcmd_idx=0
+args=("$@")
+i=0
+while [ "$i" -lt "${#args[@]}" ]; do
+  tok="${args[$i]}"
+  case "$tok" in
+    -C|-c|--git-dir|--work-tree|--namespace|--config-env)
+      i=$((i + 2))
+      continue
+      ;;
+    -*)
+      i=$((i + 1))
+      continue
+      ;;
+    *)
+      subcmd="$tok"
+      subcmd_idx="$i"
+      break
+      ;;
+  esac
+done
+
+if [ "$subcmd" = "push" ]; then
+  is_dry_run=0
+  blocked_reason=""
+  j=$((subcmd_idx + 1))
+  while [ "$j" -lt "${#args[@]}" ]; do
+    tok="${args[$j]}"
+    case "$tok" in
+      -n|--dry-run)
+        is_dry_run=1
+        ;;
+      -f|--force|--force-with-lease|--force-with-lease=*|--force-if-includes)
+        blocked_reason="force push ($tok)"
+        ;;
+      --tags|--follow-tags)
+        blocked_reason="pushing tags ($tok)"
+        ;;
+      refs/tags/*|*:refs/tags/*)
+        blocked_reason="pushing tag ref ($tok)"
+        ;;
+      main|master|refs/heads/main|refs/heads/master|*:main|*:master|*:refs/heads/main|*:refs/heads/master)
+        blocked_reason="pushing to protected branch ($tok)"
+        ;;
+      release/*|prod|prod/*|*:release/*|*:prod|*:prod/*)
+        blocked_reason="pushing to protected branch ($tok)"
+        ;;
+      +*)
+        blocked_reason="force refspec push ($tok)"
+        ;;
+    esac
+    j=$((j + 1))
+  done
+
+  if [ -n "$blocked_reason" ] && [ "$is_dry_run" -eq 0 ]; then
+    cat >&2 <<EOF
+[agent-auth] Blocked high-risk git push: ${blocked_reason}.
+- For normal development, push to a non-protected branch with explicit remote & branch (e.g. git push -u origin fix/xxx) and open a PR.
+- If you truly need this high-risk push, check ~/bin/agent-approve list or request Telegram approval via ~/bin/agent-approve (see agent-broker skill).
+EOF
+    exit 126
+  fi
+fi
+
+exec "$real_git" "$@"

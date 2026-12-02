@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Agent scp shim: blocks direct SCP in agent sessions and guides to agent-approve.
+set -euo pipefail
+
+AGENT_BIN="${AGENT_HOME:-$HOME/.agent-home}/bin"
+clean_path=""
+IFS=: read -r -a _parts <<< "${PATH:-}"
+for _p in "${_parts[@]}"; do
+  [ "$_p" = "$AGENT_BIN" ] && continue
+  clean_path="${clean_path:+$clean_path:}$_p"
+done
+
+if [ "${AGENT_BROKER_EXEC:-}" = "1" ]; then
+  real_scp="$(PATH="$clean_path" command -v scp || true)"
+  [ -n "$real_scp" ] || { echo "agent-home/bin/scp: real scp not found" >&2; exit 127; }
+  exec "$real_scp" "$@"
+fi
+
+cat >&2 <<'EOF'
+[agent-auth] Direct SCP is disabled in agent sessions.
+- Use `~/bin/agent-approve list` or `~/bin/agent-approve propose` to run approved remote transfer/deploy actions via Telegram broker (see agent-broker skill).
+EOF
+exit 126
