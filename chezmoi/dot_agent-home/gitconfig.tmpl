@@ -38,3 +38,6 @@
 
 [include]
 	path = {{ .chezmoi.homeDir }}/.gitconfig.local
+
+[includeIf "gitdir:{{ .chezmoi.homeDir }}/Projects/work/"]
+	path = {{ .chezmoi.homeDir }}/.agent-home/gitconfig-work

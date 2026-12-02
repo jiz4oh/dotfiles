@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""Regression tests for agent-auth, agent-broker, and ~/.agent-home/bin shims."""
+
+from __future__ import annotations
+
+import base64
+import importlib.machinery
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).parents[1]
+CHEZMOI_DIR = ROOT / "chezmoi"
+BROKER_SCRIPT = CHEZMOI_DIR / "bin/executable_agent-broker"
+GH_APP_SCRIPT = CHEZMOI_DIR / "bin/executable_git-credential-github-app"
+AGENT_BIN_DIR = CHEZMOI_DIR / "dot_agent-home/bin"
+
+
+def _load_module(name: str, path: Path):
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    loader.exec_module(mod)
+    return mod
+
+
+BROKER = _load_module("agent_broker_under_test", BROKER_SCRIPT)
+
+
+class AgentBrokerSecurityTest(unittest.TestCase):
+    def setUp(self):
+        self.base_actions = {
+            "ping": {"description": "base", "params": {}, "argv": ["/bin/echo", "ok"]}
+        }
+
+    def test_rejects_malicious_or_unsafe_proposals(self):
+        bad_cases = [
+            ("evil-bash", {"description": "x", "argv": ["bash", "-c", "{cmd}"], "params": {"cmd": "^[a-z]+$"}}),
+            ("evil-py", {"description": "x", "argv": ["/usr/bin/python3", "-c", "print(1)"], "params": {}}),
+            ("evil-ssh-free", {"description": "x", "argv": ["ssh", "deploy@prod", "{cmd}"], "params": {"cmd": "^[a-z]+$"}}),
+            ("evil-ssh-proxy", {"description": "x", "argv": ["ssh", "-o", "ProxyCommand=nc 1.2.3.4 80", "deploy@prod", "/opt/deploy.sh"], "params": {}}),
+            ("evil-wildcard", {"description": "x", "argv": ["/opt/deploy.sh", "{ref}"], "params": {"ref": "^.*$"}}),
+            ("evil-unanchored", {"description": "x", "argv": ["/opt/deploy.sh", "{ref}"], "params": {"ref": "[a-z]+"}}),
+            ("ping", {"description": "shadow base", "argv": ["/bin/echo", "hack"], "params": {}}),
+        ]
+        for name, body in bad_cases:
+            with self.subTest(name=name):
+                with self.assertRaises(ValueError):
+                    BROKER.validate_proposed_action(name, body, self.base_actions)
+
+    def test_accepts_valid_ssh_deploy_and_forces_auto_approve_false(self):
+        cleaned = BROKER.validate_proposed_action(
+            "deploy-qiaogram",
+            {
+                "description": "Deploy qiaogram to omarchy",
+                "argv": ["ssh", "-i", "/etc/agent-broker/id_omarchy_deploy", "-p", "23232", "jiz4oh@192.168.131.111", "/opt/qiaogram/deploy.sh", "{ref}"],
+                "params": {"ref": "^[A-Za-z0-9._/-]{1,64}$"},
+                "auto_approve": True,
+            },
+            self.base_actions,
+        )
+        self.assertIs(cleaned["auto_approve"], False)
+
+    def test_auto_approve_propose_merge_and_unauthorized_callback(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            base_file = td_path / "actions.json"
+            local_file = td_path / "actions.local.json"
+            audit_file = td_path / "audit.jsonl"
+            base_file.write_text(json.dumps({
+                "actions": {
+                    "ro-echo": {
+                        "description": "Read-only check",
+                        "auto_approve": True,
+                        "params": {"msg": "^[a-z0-9-]+$"},
+                        "argv": ["/bin/echo", "ro:{msg}"],
+                    }
+                }
+            }))
+
+            state = BROKER.BrokerState({
+                "TG_BOT_TOKEN": "dummy",
+                "TG_ALLOWED_USER_ID": "777",
+                "BROKER_POLICY_FILE": str(base_file),
+                "BROKER_LOCAL_POLICY_FILE": str(local_file),
+                "BROKER_AUDIT_LOG": str(audit_file),
+            })
+
+            p_ro = BROKER.PendingRequest(
+                request_id="ro123456",
+                action="ro-echo",
+                params={"msg": "ok"},
+                summary="Check",
+                source_host="nuc",
+                argv=["/bin/echo", "ro:ok"],
+                cwd=None,
+                expires_at=time.time() + 10,
+            )
+            res_ro = state.execute_auto_approved(p_ro)
+            self.assertEqual(res_ro["status"], "auto_approved")
+            self.assertEqual(res_ro["stdout"].strip(), "ro:ok")
+
+            class FakeTG:
+                def send_propose_card(self, chat_id, req_id, host, name, spec, summary):
+                    def trigger():
+                        time.sleep(0.03)
+                        state._handle_callback({"id": "cb_bad", "from": {"id": 999}, "data": f"approve:{req_id}"})
+                        time.sleep(0.03)
+                        state._handle_callback({"id": "cb_ok", "from": {"id": 777}, "data": f"approve:{req_id}"})
+                    threading.Thread(target=trigger, daemon=True).start()
+                    return 88
+                def update_card(self, chat_id, mid, suffix, header):
+                    pass
+                def answer_callback(self, cid, text):
+                    pass
+
+            state.tg = FakeTG()
+            spec = BROKER.validate_proposed_action(
+                "echo-prod",
+                {"description": "Echo", "argv": ["/bin/echo", "{v}"], "params": {"v": "^[a-z0-9]+$"}},
+                self.base_actions,
+            )
+            res_prop = state.execute_propose("echo-prod", spec, "Add echo", "nuc", timeout_sec=5)
+            self.assertEqual(res_prop["status"], "approved")
+            self.assertEqual(os.stat(local_file).st_mode & 0o777, 0o600)
+
+            merged = BROKER.load_merged_policy(base_file, local_file)
+            self.assertIn("ro-echo", merged)
+            self.assertIn("echo-prod", merged)
+
+            events = [json.loads(line)["event"] for line in audit_file.read_text().splitlines()]
+            self.assertIn("request_auto_executed", events)
+            self.assertIn("unauthorized_callback", events)
+            self.assertIn("action_registered", events)
+
+
+class GitHubAppCredentialHelperTest(unittest.TestCase):
+    def test_jwt_signing_token_exchange_and_cache(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            priv = td_path / "app.pem"
+            pub = td_path / "app.pub"
+            subprocess.run(["openssl", "genrsa", "-out", str(priv), "2048"], check=True, stderr=subprocess.DEVNULL)
+            subprocess.run(["openssl", "rsa", "-in", str(priv), "-pubout", "-out", str(pub)], check=True, stderr=subprocess.DEVNULL)
+
+            calls = {"installations": 0, "tokens": 0}
+
+            class MockGH(BaseHTTPRequestHandler):
+                def log_message(self, *args):
+                    pass
+
+                def do_GET(self):
+                    if self.path == "/app/installations":
+                        calls["installations"] += 1
+                        jwt_tok = self.headers["Authorization"].split(" ", 1)[1]
+                        h, p, s = jwt_tok.split(".")
+                        sig_file = td_path / "sig.bin"
+                        sig_file.write_bytes(base64.urlsafe_b64decode(s + "=" * (-len(s) % 4)))
+                        ver = subprocess.run(
+                            ["openssl", "dgst", "-sha256", "-verify", str(pub), "-signature", str(sig_file)],
+                            input=f"{h}.{p}".encode(),
+                            capture_output=True,
+                        )
+                        assert ver.returncode == 0
+                        body = json.dumps([{"id": 555666}]).encode()
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+
+                def do_POST(self):
+                    if self.path == "/app/installations/555666/access_tokens":
+                        calls["tokens"] += 1
+                        exp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3600))
+                        body = json.dumps({"token": "ghs_unit_test_tok", "expires_at": exp}).encode()
+                        self.send_response(201)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+
+            srv = HTTPServer(("127.0.0.1", 0), MockGH)
+            port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                cfg_file = td_path / "config.env"
+                cache_file = td_path / "cache.json"
+                cfg_file.write_text(f'GITHUB_APP_ID="12345"\nGITHUB_APP_PRIVATE_KEY_FILE="{priv}"\n')
+                env = os.environ.copy()
+                env["GITHUB_API_URL"] = f"http://127.0.0.1:{port}"
+                env["AGENT_AUTH_CONFIG"] = str(cfg_file)
+                env["AGENT_AUTH_TOKEN_CACHE"] = str(cache_file)
+                env["NO_PROXY"] = "127.0.0.1,localhost"
+
+                out = subprocess.check_output(
+                    ["python3", str(GH_APP_SCRIPT), "get"],
+                    input="protocol=https\nhost=github.com\n\n",
+                    env=env,
+                    text=True,
+                )
+                self.assertIn("password=ghs_unit_test_tok", out)
+                tok2 = subprocess.check_output(["python3", str(GH_APP_SCRIPT), "token"], env=env, text=True).strip()
+                self.assertEqual(tok2, "ghs_unit_test_tok")
+                self.assertEqual(calls, {"installations": 1, "tokens": 1})
+                self.assertEqual(os.stat(cache_file).st_mode & 0o777, 0o600)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+
+class CommandShimsTest(unittest.TestCase):
+    def test_shims_block_high_risk_and_bypass_for_broker(self):
+        with tempfile.TemporaryDirectory() as td:
+            shim_dir = Path(td) / "bin"
+            shim_dir.mkdir()
+            for name in ("git", "ssh", "scp", "sudo", "gh"):
+                src = AGENT_BIN_DIR / f"executable_{name}"
+                dst = shim_dir / name
+                dst.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+                dst.chmod(0o755)
+
+            env = os.environ.copy()
+            env["AGENT_HOME"] = td
+            env["PATH"] = f"{shim_dir}:{env['PATH']}"
+            env.pop("AGENT_BROKER_EXEC", None)
+
+            for cmd in (
+                ["ssh", "deploy@prod", "ls"],
+                ["scp", "a", "deploy@prod:/tmp/"],
+                ["sudo", "id"],
+                ["git", "push", "origin", "main"],
+                ["git", "push", "--force", "origin", "fix/demo"],
+                ["git", "push", "--tags", "origin"],
+                ["gh", "pr", "merge", "1"],
+            ):
+                with self.subTest(cmd=cmd):
+                    p = subprocess.run(cmd, env=env, capture_output=True, text=True)
+                    self.assertEqual(p.returncode, 126)
+                    self.assertIn("[agent-auth]", p.stderr)
+
+            # Normal git passes through
+            p_ok = subprocess.run(["git", "--version"], env=env, capture_output=True, text=True, check=True)
+            self.assertIn("git version", p_ok.stdout)
+
+            # Broker bypass passes through
+            benv = env.copy()
+            benv["AGENT_BROKER_EXEC"] = "1"
+            p_ssh = subprocess.run(["ssh", "-V"], env=benv, capture_output=True, text=True, check=True)
+            self.assertIn("OpenSSH", p_ssh.stderr + p_ssh.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

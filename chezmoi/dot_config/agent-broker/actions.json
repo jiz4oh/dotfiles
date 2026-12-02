@@ -23,6 +23,31 @@
         "tag": "^v[0-9]+\\.[0-9]+\\.[0-9]+(-[A-Za-z0-9.]+)?$"
       },
       "argv": ["gh", "release", "create", "{tag}", "--repo", "{repo}", "--generate-notes"]
+    },
+    "omarchy-service-status": {
+      "description": "只读查询 omarchy 上指定 systemd 服务状态（免 TG 审批，记审计日志）",
+      "auto_approve": true,
+      "params": {
+        "service": "^[A-Za-z0-9_.@-]{1,64}$"
+      },
+      "argv": [
+        "ssh", "-i", "/etc/agent-broker/id_omarchy_deploy", "-p", "23232",
+        "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new",
+        "jiz4oh@192.168.131.111", "systemctl", "status", "{service}", "--no-pager"
+      ]
+    },
+    "omarchy-service-logs": {
+      "description": "只读拉取 omarchy 上指定服务最近日志（免 TG 审批，记审计日志）",
+      "auto_approve": true,
+      "params": {
+        "service": "^[A-Za-z0-9_.@-]{1,64}$",
+        "lines": "^[1-9][0-9]{0,2}$"
+      },
+      "argv": [
+        "ssh", "-i", "/etc/agent-broker/id_omarchy_deploy", "-p", "23232",
+        "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new",
+        "jiz4oh@192.168.131.111", "journalctl", "-u", "{service}", "-n", "{lines}", "--no-pager"
+      ]
     }
   }
 }
