@@ -370,6 +370,80 @@ class AgentBrokerSecurityTest(unittest.TestCase):
             self.assertIn("unauthorized_command", events)
             self.assertEqual(events.count("action_revoked"), 4)
 
+    def test_revoke_pagination_and_reverse_order(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            local_file = td_path / "actions.local.json"
+            audit_file = td_path / "audit.jsonl"
+            for i in range(1, 7):
+                BROKER.save_local_action(
+                    local_file,
+                    f"act-{i}",
+                    {
+                        "id": f"0000000{i}",
+                        "description": f"Action {i}",
+                        "params": {},
+                        "argv": ["/bin/echo", str(i)],
+                        "auto_approve": False,
+                    },
+                )
+
+            edited: list[tuple[str, dict | None]] = []
+            done_event = threading.Event()
+
+            class FakeTG:
+                def edit_rich_message(self, chat_id, message_id, html_content, reply_markup=None):
+                    edited.append((html_content, reply_markup))
+                    done_event.set()
+
+                def answer_callback(self, cid, text):
+                    pass
+
+            state = BROKER.BrokerState({
+                "TG_BOT_TOKEN": "dummy",
+                "TG_ALLOWED_USER_ID": "777",
+                "BROKER_LOCAL_POLICY_FILE": str(local_file),
+                "BROKER_AUDIT_LOG": str(audit_file),
+            })
+            state.tg = FakeTG()
+
+            # Page 0: newest first (act-6 .. act-2), with next button
+            p0_html, p0_markup = state._build_revoke_list_view(BROKER.load_policy(local_file), page=0)
+            self.assertIn("第 1/2 页", p0_html)
+            self.assertLess(p0_html.index("act-6"), p0_html.index("act-5"))
+            self.assertNotIn("act-1", p0_html)
+            nav_cbs = [btn["callback_data"] for btn in p0_markup["inline_keyboard"][-1]]
+            self.assertIn("revoke_page:1", nav_cbs)
+
+            # Switch to page 1 via callback: oldest item act-1
+            done_event.clear()
+            state._handle_callback({
+                "id": "cb_p1",
+                "from": {"id": 777},
+                "data": "revoke_page:1",
+                "message": {"chat": {"id": 777}, "message_id": 901},
+            })
+            self.assertTrue(done_event.wait(timeout=1.0))
+            p1_html, p1_markup = edited[-1]
+            self.assertIn("第 2/2 页", p1_html)
+            self.assertIn("act-1", p1_html)
+            self.assertNotIn("act-6", p1_html)
+
+            # Revoke last item on page 1 -> clamps back to single page (5 items left, no nav row)
+            done_event.clear()
+            state._handle_callback({
+                "id": "cb_del1",
+                "from": {"id": 777},
+                "data": "revoke:1:act-1",
+                "message": {"chat": {"id": 777}, "message_id": 901},
+            })
+            self.assertTrue(done_event.wait(timeout=1.0))
+            after_html, after_markup = edited[-1]
+            self.assertNotIn("act-1", after_html)
+            self.assertIn("act-6", after_html)
+            self.assertNotIn("第 ", after_html)
+            self.assertEqual(len(after_markup["inline_keyboard"]), 5)
+
 
 class GitHubAppCredentialHelperTest(unittest.TestCase):
     def test_jwt_signing_token_exchange_and_cache(self):

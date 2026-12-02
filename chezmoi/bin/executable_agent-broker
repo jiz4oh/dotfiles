@@ -252,6 +252,7 @@ def write_local_actions(local_path: Path, actions: dict[str, dict[str, Any]]) ->
 
 def save_local_action(local_path: Path, name: str, spec: dict[str, Any]) -> None:
     actions = load_policy(local_path)
+    actions.pop(name, None)
     actions[name] = spec
     write_local_actions(local_path, actions)
 
@@ -595,17 +596,29 @@ class BrokerState:
                 sys.stderr.write(f"[agent-broker] getUpdates error: {exc}\n")
                 time.sleep(3)
 
-    def _build_revoke_list_view(self, actions: dict[str, dict[str, Any]]) -> tuple[str, dict[str, Any] | None]:
+    REVOKE_PAGE_SIZE = 5
+
+    def _build_revoke_list_view(
+        self, actions: dict[str, dict[str, Any]], page: int = 0
+    ) -> tuple[str, dict[str, Any] | None]:
         if not actions:
             return (
                 "<h3>🗂 本地白名单动作</h3><p><i>当前 actions.local.json 为空，没有可撤销的动作。</i></p>",
                 None,
             )
+        items = list(reversed(actions.items()))
+        total = len(items)
+        page_size = self.REVOKE_PAGE_SIZE
+        total_pages = max(1, (total + page_size - 1) // page_size)
+        page = max(0, min(page, total_pages - 1))
+        start = page * page_size
+        page_items = items[start : start + page_size]
+
         rows = [
             "<tr><th>#</th><th>动作名</th><th>策略</th><th>ID</th><th>说明</th></tr>"
         ]
         keyboard: list[list[dict[str, str]]] = []
-        for idx, (name, spec) in enumerate(actions.items(), 1):
+        for idx, (name, spec) in enumerate(page_items, start + 1):
             aid = str(spec.get("id", "")).strip() or "-"
             mode = "⚡免审" if spec.get("auto_approve") else "🔐确认"
             desc = str(spec.get("description", "")).strip() or "-"
@@ -618,9 +631,20 @@ class BrokerState:
                 f"<td>{html.escape(desc)}</td>"
                 f"</tr>"
             )
-            keyboard.append([{"text": f"🗑 撤销 #{idx} · {name}", "callback_data": f"revoke:{name}"}])
+            keyboard.append([{"text": f"🗑 撤销 #{idx} · {name}", "callback_data": f"revoke:{page}:{name}"}])
+
+        if total_pages > 1:
+            nav_row: list[dict[str, str]] = []
+            if page > 0:
+                nav_row.append({"text": "⬅️ 上一页", "callback_data": f"revoke_page:{page - 1}"})
+            nav_row.append({"text": f"{page + 1} / {total_pages}", "callback_data": "revoke_noop:0"})
+            if page + 1 < total_pages:
+                nav_row.append({"text": "➡️ 下一页", "callback_data": f"revoke_page:{page + 1}"})
+            keyboard.append(nav_row)
+
+        title = f"🗂 本地白名单动作（{total}）" + (f" · 第 {page + 1}/{total_pages} 页" if total_pages > 1 else "")
         rich_html = (
-            f"<h3>🗂 本地白名单动作（{len(actions)}）</h3>"
+            f"<h3>{title}</h3>"
             f'<table bordered striped compact>{"".join(rows)}</table>'
             f"<p><i>点击下方按钮，或直接回复原审批消息发 /revoke 撤销</i></p>"
         )
@@ -698,9 +722,42 @@ class BrokerState:
             return
         verb, target = data.split(":", 1)
 
-        if verb == "revoke":
+        if verb == "revoke_noop":
+            if self.tg:
+                threading.Thread(target=self.tg.answer_callback, args=(cb_id, ""), daemon=True).start()
+            return
+
+        if verb == "revoke_page":
+            try:
+                page = int(target)
+            except ValueError:
+                page = 0
             with self.lock:
-                removed = delete_local_action(self.local_policy_path, query=target)
+                actions = load_policy(self.local_policy_path)
+            cb_msg = cb.get("message") or {}
+            cb_chat_id = str(cb_msg.get("chat", {}).get("id", "")) or self.chat_id
+            cb_mid = cb_msg.get("message_id")
+            if self.tg:
+                threading.Thread(target=self.tg.answer_callback, args=(cb_id, ""), daemon=True).start()
+                if cb_mid is not None:
+                    list_html, markup = self._build_revoke_list_view(actions, page=page)
+                    threading.Thread(
+                        target=self.tg.edit_rich_message,
+                        args=(cb_chat_id, int(cb_mid), list_html, markup),
+                        daemon=True,
+                    ).start()
+            return
+
+        if verb == "revoke":
+            page = 0
+            action_query = target
+            if ":" in target:
+                page_part, rest = target.split(":", 1)
+                if page_part.isdigit():
+                    page = int(page_part)
+                    action_query = rest
+            with self.lock:
+                removed = delete_local_action(self.local_policy_path, query=action_query)
                 remaining = load_policy(self.local_policy_path)
             if removed:
                 name, spec = removed
@@ -717,7 +774,7 @@ class BrokerState:
                     target=self.tg.answer_callback, args=(cb_id, answer), daemon=True
                 ).start()
                 if cb_mid is not None:
-                    list_html, markup = self._build_revoke_list_view(remaining)
+                    list_html, markup = self._build_revoke_list_view(remaining, page=page)
                     threading.Thread(
                         target=self.tg.edit_rich_message,
                         args=(cb_chat_id, int(cb_mid), list_html, markup),
