@@ -129,6 +129,10 @@ if [ -f /proc/version ] && grep -qEi "(Microsoft|WSL)" /proc/version && ! comman
     export PATH="$PATH:$WSL_WIN_PATH"
 fi
 
+if [ "${AGENT_AUTH_ACTIVE:-}" = "1" ] && [ -d "${AGENT_HOME:-$HOME/.agent-home}/bin" ]; then
+  export PATH="${AGENT_HOME:-$HOME/.agent-home}/bin:$PATH"
+fi
+
 # Keep the first occurrence of every directory. Re-sourcing this file moves
 # the managed paths above entries reordered by path_helper without allowing
 # nested login shells to grow PATH indefinitely.
