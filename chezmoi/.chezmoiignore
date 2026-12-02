@@ -63,14 +63,16 @@ Library/Application Support/**
 
 {{- if ne .chezmoi.os "linux" }}
 .config/systemd/user/process-compose.service
-.config/systemd/user/t3code.service.d/20-agent-auth.conf
+.config/systemd/user/t3code.service.d
+.config/systemd/user/t3code.service.d/**
 bin/agent-broker
 .config/agent-broker
 .config/agent-broker/**
 {{- end }}
 
 {{- if not $features.agentAuth }}
-.config/systemd/user/t3code.service.d/20-agent-auth.conf
+.config/systemd/user/t3code.service.d
+.config/systemd/user/t3code.service.d/**
 {{- end }}
 
 {{- if not $features.agentTools }}
