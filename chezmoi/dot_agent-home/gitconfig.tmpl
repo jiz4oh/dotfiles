@@ -1,6 +1,6 @@
 {{- $agentAuth := get . "agentAuth" | default dict -}}
-{{- $botName := get $agentAuth "botName" | default "jiz4oh-agent[bot]" -}}
-{{- $botEmail := get $agentAuth "botEmail" | default "jiz4oh-agent[bot]@users.noreply.github.com" -}}
+{{- $botName := get $agentAuth "botName" | default "agent-jiz4oh[bot]" -}}
+{{- $botEmail := get $agentAuth "botEmail" | default "363808069+agent-jiz4oh[bot]@users.noreply.github.com" -}}
 # 由 chezmoi 管理：Agent 专用 Git 配置（通过 GIT_CONFIG_GLOBAL 生效，不影响人类日常 ~/.gitconfig）。
 [user]
 	name = {{ $botName }}
