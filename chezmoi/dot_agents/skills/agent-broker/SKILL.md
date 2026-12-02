@@ -1,20 +1,30 @@
 ---
 name: agent-broker
-description: 通过 NUC 上的 Telegram Approval Broker (`agent-approve`) 申请并执行高危/生产操作（SSH 部署、重启服务、合并 PR、发版）或按需申请注册新的常用白名单动作。需要执行生产部署、运维命令、或越权高危动作时使用。
+description: 当遇到权限不足、缺少 SSH/部署密钥、准备把高危命令交给用户手动执行前，或需要执行生产部署、重启服务、数据库迁移、推送敏感分支（main/master/release/*）或 --force 强推、合并主干 PR、创建 Release 时，主动使用本 skill 通过 `agent-approve` 向 NUC Telegram Broker 申请审批或注册新白名单动作。
 ---
 
-# Agent Broker 高危操作与部署审批流程
+# Agent Broker 高危操作与审批边界
 
-所有生产机 SSH 部署、服务重启、合并主干 PR、发版或不可逆运维动作，统一通过 `~/bin/agent-approve` 经由 NUC 上的 Telegram Broker 审批执行，**不要绕过 Broker 直接执行高危操作**。
+## 1. 先区分：哪些直接做，哪些走 Broker
 
-## 1. 标准执行流程
+- **直接执行（免审批，不要走 Broker）**：
+  - 推送非保护分支：**必须显式指定远端与分支名且不带 `--force`**，例如 `git push -u origin fix/xxx`（当前环境已配置 GitHub App 自动换取 1h Token，直接推即可，**不要为普通分支注册 `git-push` 动作**）。
+  - 创建/更新 PR、评论 PR、读/评 Issue、拉取 GitHub Actions/CI 日志（`gh run list` / `gh run view --log-failed`）。
+  - 本地测试、编译、lint 与本地开发环境命令。
+- **必须走 `~/bin/agent-approve`（TG 审批或 Broker 审计）**：
+  - 推送敏感分支（`main` / `master` / `release/*` / `prod*`）、`--force` 强推、打生产 tag。
+  - 合并 PR 到主干、创建 GitHub Release。
+  - 生产机 SSH 部署、服务重启、数据库迁移、修改线上配置或删除远端资源。
+  - 生产机只读排障（如已登记 `auto_approve: true` 的 `status`/`logs` 动作，直接放行不打扰用户）。
+
+## 2. 遇到缺权限时的标准动作（不要直接甩给用户手动跑）
 
 1. **先查白名单**：
    ```bash
    ~/bin/agent-approve list
    ```
-   - `auto_approve: true` 的只读诊断动作会直接执行并记审计日志，不打扰用户。
-   - `auto_approve: false` 的写操作会发送 Telegram 卡片等待用户点击 Approve。
+   - `auto_approve: true` 的只读诊断动作会直接执行并记审计日志，不弹 TG。
+   - `auto_approve: false` 的写操作会发 Telegram 卡片等待用户点击 Approve。
 
 2. **已有对应动作 → 直接申请执行**：
    ```bash
@@ -22,7 +32,7 @@ description: 通过 NUC 上的 Telegram Approval Broker (`agent-approve`) 申请
      --summary "<简短明确的中文变更摘要：目标、版本、影响>" \
      --param key1=val1 --param key2=val2
    ```
-   - `--summary` 必须写清具体环境、仓库/服务和版本号，方便用户在手机 Telegram 一眼判断。
+   - `--summary` 必须写清环境、仓库/服务和版本号，方便用户在手机 Telegram 一眼判断。
 
 3. **属于常用部署/运维命令但白名单缺失 → 申请注册**：
    ```bash
@@ -32,16 +42,16 @@ description: 通过 NUC 上的 Telegram Approval Broker (`agent-approve`) 申请
      --param-regex ref='^[A-Za-z0-9._/-]{1,64}$' \
      -- ssh -o BatchMode=yes deploy@prod-host /opt/app/deploy.sh '{ref}'
    ```
-   - 用户在 Telegram 点 Approve 后，Broker 自动写入 `actions.local.json`（不会被 `chezmoi apply` 覆盖），随后即可用 `agent-approve request <action-name>` 执行。
+   - 用户批准后 Broker 写入 `actions.local.json`（不被 `chezmoi apply` 覆盖），随后调用 `agent-approve request <action-name>` 执行。
 
-## 2. 注册新动作的硬性约束（Broker 端强制校验）
+## 3. 注册新动作的硬性约束（Broker 端强制校验）
 
-- **禁止壳解释器**：`argv[0]` 不能是 `sh`、`bash`、`zsh`、`python*`、`node`、`ruby`、`perl`、`sudo`、`env`、`xargs` 等；禁止 `-c`、`-e`、`--eval` 及 SSH `ProxyCommand`/`LocalCommand`。
-- **SSH 必须固定远端脚本/命令**：允许 `ssh deploy@host /opt/app/deploy.sh {ref}`，**禁止** `ssh deploy@host {cmd}` 这类自由命令占位符。
+- **禁止壳解释器**：`argv[0]` 不能是 `sh`、`bash`、`zsh`、`python*`、`node`、`ruby`、`perl`、`sudo`、`env`、`xargs`；禁止 `-c`、`-e`、`--eval` 及 SSH `ProxyCommand`/`LocalCommand`。
+- **SSH 必须固定远端脚本/命令**：允许 `ssh deploy@host /opt/app/deploy.sh {ref}`，**禁止** `ssh deploy@host {cmd}`。
 - **参数正则必须收紧**：必须带 `^...$` 锚点，禁止 `.*`、`.+`、`;`、`|`、`&`、`` ` ``。
-- **权限最小化**：通过 `propose` 注册的动作默认强制 `auto_approve: false`（每次执行仍需 TG 确认）；只有人工直接编辑配置才可设为只读 `auto_approve: true`。
+- **权限最小化**：`propose` 注册的动作强制 `auto_approve: false`；仅人工直接编辑策略文件才可开启只读 `auto_approve: true`。
 
-## 3. 拒绝与超时处理（严禁绕过）
+## 4. 拒绝与超时处理（严禁绕过）
 
-- 若返回 `rejected` 或 `expired`：**立即停止该高危步骤**，向用户汇报被拒/超时单号与原因。
-- **严禁**反复重试轰炸 Telegram，也**严禁**尝试直接 SSH 或换其他方式绕过审批。
+- 返回 `rejected` 或 `expired`：**立即停止该步骤**，向用户汇报单号与原因。
+- **严禁**重试轰炸 Telegram，也**严禁**尝试直接 SSH 或换其他方式绕过审批。
