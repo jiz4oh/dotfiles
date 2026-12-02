@@ -274,8 +274,13 @@ class AgentBrokerSecurityTest(unittest.TestCase):
                     done_event.set()
                     return 900
 
-                def edit_message(self, chat_id, message_id, text, reply_markup=None, parse_mode=None):
-                    edited_messages.append((message_id, text, reply_markup, parse_mode))
+                def send_rich_message(self, chat_id, html_content, reply_to_message_id=None, reply_markup=None):
+                    sent_messages.append((html_content, reply_markup, "RICH_HTML"))
+                    done_event.set()
+                    return 900
+
+                def edit_rich_message(self, chat_id, message_id, html_content, reply_markup=None):
+                    edited_messages.append((message_id, html_content, reply_markup, "RICH_HTML"))
                     done_event.set()
 
                 def answer_callback(self, cid, text):
@@ -289,7 +294,7 @@ class AgentBrokerSecurityTest(unittest.TestCase):
             })
             state.tg = FakeTG()
 
-            # 0) /revoke list renders escaped HTML cards
+            # 0) /revoke list renders Rich Message HTML table
             done_event.clear()
             state._handle_message({
                 "message_id": 9,
@@ -299,9 +304,10 @@ class AgentBrokerSecurityTest(unittest.TestCase):
             })
             self.assertTrue(done_event.wait(timeout=1.0))
             list_text, list_markup, list_mode = sent_messages[-1]
-            self.assertEqual(list_mode, "HTML")
-            self.assertIn("<blockquote>Button &lt;target&gt; &amp; check</blockquote>", list_text)
-            self.assertIn("⚡ 长期免审", list_text)
+            self.assertEqual(list_mode, "RICH_HTML")
+            self.assertIn("<table bordered striped compact>", list_text)
+            self.assertIn("<td>Button &lt;target&gt; &amp; check</td>", list_text)
+            self.assertIn("⚡免审", list_text)
             self.assertIsNotNone(list_markup)
 
             # 1) Unauthorized /revoke is ignored
@@ -358,7 +364,7 @@ class AgentBrokerSecurityTest(unittest.TestCase):
             })
             self.assertTrue(done_event.wait(timeout=1.0))
             self.assertEqual(BROKER.load_policy(local_file), {})
-            self.assertTrue(any("为空" in text and mode == "HTML" for _, text, _, mode in edited_messages))
+            self.assertTrue(any("为空" in text and mode == "RICH_HTML" for _, text, _, mode in edited_messages))
 
             events = [json.loads(line)["event"] for line in audit_file.read_text().splitlines()]
             self.assertIn("unauthorized_command", events)
