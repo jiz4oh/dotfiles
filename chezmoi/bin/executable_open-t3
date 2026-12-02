@@ -11,29 +11,29 @@ fi
 
 app_path="${T3_APP_PATH:-}"
 if [ -z "$app_path" ]; then
-  for candidate in \
-    "/Applications/T3 Code.app" \
-    "$HOME/Applications/T3 Code.app" \
-    "/Applications/T3 Code (Alpha).app" \
-    "$HOME/Applications/T3 Code (Alpha).app"; do
-    if [ -d "$candidate" ]; then
+  for dir in "/Applications" "$HOME/Applications"; do
+    [ -d "$dir" ] || continue
+    for candidate in "$dir"/T3*.app "$dir"/t3*.app; do
+      [ -d "$candidate" ] || continue
+      base="$(basename "$candidate")"
+      [ "$base" = "T3 Agent.app" ] && continue
       app_path="$candidate"
-      break
-    fi
+      break 2
+    done
   done
 fi
 
 if [ -z "$app_path" ] || [ ! -d "$app_path" ]; then
-  echo "open-t3: T3 Code.app not found (set T3_APP_PATH=/path/to/T3\\ Code.app)" >&2
+  echo "open-t3: T3 Code.app not found in /Applications or ~/Applications (set T3_APP_PATH)" >&2
   exit 1
 fi
 
-exec_name="$(defaults read "$app_path/Contents/Info" CFBundleExecutable 2>/dev/null || true)"
+exec_name="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app_path/Contents/Info.plist" 2>/dev/null || true)"
 app_bin="$app_path/Contents/MacOS/$exec_name"
 if [ -z "$exec_name" ] || [ ! -x "$app_bin" ]; then
   echo "open-t3: executable not found in $app_path/Contents/MacOS" >&2
   exit 1
 fi
 
-nohup "$HOME/bin/agent-run" --no-sandbox "$app_bin" "$@" >/dev/null 2>&1 &
+nohup "$HOME/bin/agent-run" --no-sandbox "$app_bin" "$@" </dev/null >/tmp/t3-agent-app.log 2>&1 &
 disown || true
