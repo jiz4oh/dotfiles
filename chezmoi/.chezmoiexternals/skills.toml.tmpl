@@ -146,4 +146,15 @@
   clone.args = ["--filter=blob:none"]
   pull.args = ["--ff-only"]
   x.skills = ["answer-me-with-html=skills/answer-me-with-html"]
+
+[".agents/skill-sources/ast-grep"]
+  type = "git-repo"
+  url = "https://github.com/ast-grep/agent-skill"
+  refreshPeriod = "72h"
+  clone.args = ["--filter=blob:none"]
+  pull.args = ["--ff-only"]
+  x.skills = [
+    "ast-grep=ast-grep/skills/ast-grep",
+    "ast-grep-outline=ast-grep/skills/outline",
+  ]
 {{- end }}
