@@ -383,7 +383,6 @@ def format_propose_card(
         f"申请理由: {summary}\n"
         f"参数正则:\n{params_text}\n"
         f"命令模板: {cmd_preview}\n"
-        f"审批策略: 每次执行仍需 TG 确认\n"
         f"单号: {request_id[:8]}"
     )
 
@@ -461,9 +460,12 @@ class TelegramClient:
             reply_markup={
                 "inline_keyboard": [
                     [
-                        {"text": "✅ Approve", "callback_data": f"approve:{request_id}"},
+                        {"text": "✅ 批准（每次确认）", "callback_data": f"approve:{request_id}"},
+                        {"text": "⚡ 批准（长期免审）", "callback_data": f"approve_auto:{request_id}"},
+                    ],
+                    [
                         {"text": "❌ Reject", "callback_data": f"reject:{request_id}"},
-                    ]
+                    ],
                 ]
             },
         )
@@ -557,8 +559,9 @@ class BrokerState:
         for name, spec in actions.items():
             aid = str(spec.get("id", "")).strip()
             tag = f"[{aid}] " if aid else ""
+            mode = "⚡免审 " if spec.get("auto_approve") else ""
             desc = str(spec.get("description", "")).strip()
-            lines.append(f"• {tag}{name}" + (f" — {desc}" if desc else ""))
+            lines.append(f"• {tag}{mode}{name}" + (f" — {desc}" if desc else ""))
             keyboard.append([{"text": f"🗑 撤销 {tag}{name}", "callback_data": f"revoke:{name}"}])
         return "\n".join(lines), {"inline_keyboard": keyboard}
 
@@ -661,7 +664,7 @@ class BrokerState:
                     ).start()
             return
 
-        if verb not in ("approve", "reject"):
+        if verb not in ("approve", "approve_auto", "reject"):
             return
 
         req_id = target
@@ -671,9 +674,16 @@ class BrokerState:
             if not pending:
                 answer_text = "Request already resolved or expired"
             elif pending.decision is None:
-                pending.decision = "approved" if verb == "approve" else "rejected"
+                if verb == "approve_auto" and pending.action.startswith("propose:"):
+                    pending.decision = "approved_auto"
+                    answer_text = "⚡ Approved (auto)"
+                elif verb in ("approve", "approve_auto"):
+                    pending.decision = "approved"
+                    answer_text = "✅ Approved"
+                else:
+                    pending.decision = "rejected"
+                    answer_text = "❌ Rejected"
                 pending.event.set()
-                answer_text = "✅ Approved" if verb == "approve" else "❌ Rejected"
 
         if answer_text and self.tg:
             threading.Thread(
@@ -760,7 +770,7 @@ class BrokerState:
                 decision = pending.decision
                 self.pending.pop(req_id, None)
 
-            if decision != "approved":
+            if decision not in ("approved", "approved_auto"):
                 status_text = "❌ 已拒绝" if decision == "rejected" else "⏱ 已超时（默认拒绝）"
                 if pending.message_id is not None:
                     threading.Thread(
@@ -779,16 +789,19 @@ class BrokerState:
                 )
                 return {"request_id": req_id, "status": decision, "action": name}
 
+            auto_approve = decision == "approved_auto"
             spec_to_save = dict(spec)
+            spec_to_save["auto_approve"] = auto_approve
             spec_to_save["id"] = req_id[:8]
             if pending.message_id is not None:
                 spec_to_save["message_id"] = pending.message_id
             with self.lock:
                 save_local_action(self.local_policy_path, name, spec_to_save)
+            approved_label = "⚡ 已批准（长期免审）" if auto_approve else "✅ 已批准（每次确认）"
             if pending.message_id is not None:
                 threading.Thread(
                     target=self.tg.update_card,
-                    args=(self.chat_id, pending.message_id, "✅ 已批准", card_text),
+                    args=(self.chat_id, pending.message_id, approved_label, card_text),
                     daemon=True,
                 ).start()
             self.write_audit(
@@ -797,6 +810,7 @@ class BrokerState:
                     "request_id": req_id,
                     "action": name,
                     "action_id": req_id[:8],
+                    "auto_approve": auto_approve,
                     "source_host": source_host,
                     "argv": spec["argv"],
                 }
@@ -806,6 +820,7 @@ class BrokerState:
                 "status": "approved",
                 "action": name,
                 "action_id": req_id[:8],
+                "auto_approve": auto_approve,
                 "local_policy_file": str(self.local_policy_path),
             }
         finally:

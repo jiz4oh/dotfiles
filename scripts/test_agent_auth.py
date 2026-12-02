@@ -118,12 +118,16 @@ class AgentBrokerSecurityTest(unittest.TestCase):
             self.assertEqual(res_ro["stdout"].strip(), "ro:ok")
 
             class FakeTG:
+                def __init__(self):
+                    self.verb = "approve"
+
                 def send_propose_card(self, chat_id, req_id, host, name, spec, summary):
+                    verb = self.verb
                     def trigger():
                         time.sleep(0.03)
-                        state._handle_callback({"id": "cb_bad", "from": {"id": 999}, "data": f"approve:{req_id}"})
+                        state._handle_callback({"id": "cb_bad", "from": {"id": 999}, "data": f"{verb}:{req_id}"})
                         time.sleep(0.03)
-                        state._handle_callback({"id": "cb_ok", "from": {"id": 777}, "data": f"approve:{req_id}"})
+                        state._handle_callback({"id": "cb_ok", "from": {"id": 777}, "data": f"{verb}:{req_id}"})
                     threading.Thread(target=trigger, daemon=True).start()
                     return 88
                 def update_card(self, chat_id, mid, suffix, header):
@@ -131,7 +135,8 @@ class AgentBrokerSecurityTest(unittest.TestCase):
                 def answer_callback(self, cid, text):
                     pass
 
-            state.tg = FakeTG()
+            fake_tg = FakeTG()
+            state.tg = fake_tg
             spec = BROKER.validate_proposed_action(
                 "echo-prod",
                 {"description": "Echo", "argv": ["/bin/echo", "{v}"], "params": {"v": "^[a-z0-9]+$"}},
@@ -139,11 +144,24 @@ class AgentBrokerSecurityTest(unittest.TestCase):
             )
             res_prop = state.execute_propose("echo-prod", spec, "Add echo", "nuc", timeout_sec=5)
             self.assertEqual(res_prop["status"], "approved")
+            self.assertIs(res_prop["auto_approve"], False)
             self.assertEqual(os.stat(local_file).st_mode & 0o777, 0o600)
+
+            fake_tg.verb = "approve_auto"
+            spec_ro = BROKER.validate_proposed_action(
+                "echo-ro-fast",
+                {"description": "Read-only echo", "argv": ["/bin/echo", "{v}"], "params": {"v": "^[a-z0-9]+$"}},
+                self.base_actions,
+            )
+            res_prop_auto = state.execute_propose("echo-ro-fast", spec_ro, "Add ro echo", "nuc", timeout_sec=5)
+            self.assertEqual(res_prop_auto["status"], "approved")
+            self.assertIs(res_prop_auto["auto_approve"], True)
 
             merged = BROKER.load_merged_policy(base_file, local_file)
             self.assertIn("ro-echo", merged)
             self.assertIn("echo-prod", merged)
+            self.assertIs(merged["echo-prod"]["auto_approve"], False)
+            self.assertIs(merged["echo-ro-fast"]["auto_approve"], True)
 
             events = [json.loads(line)["event"] for line in audit_file.read_text().splitlines()]
             self.assertIn("request_auto_executed", events)
