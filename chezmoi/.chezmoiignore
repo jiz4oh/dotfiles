@@ -45,6 +45,7 @@ temp
 bin/macos-askpass
 bin/new_wechat
 bin/open-kitty
+bin/open-t3
 bin/open-wezterm
 bin/report_verification_code
 bin/extract_verification_code
@@ -80,6 +81,7 @@ bin/agent-broker
 bin/git-credential-github-app
 bin/agent-auth-sync
 bin/agent-run
+bin/open-t3
 bin/agent-approve
 bin/agent-broker
 .secrets/shared/magpie
@@ -151,6 +153,7 @@ bin/install_default_gems
 bin/macos-askpass
 bin/new_wechat
 bin/open-kitty
+bin/open-t3
 bin/open-wezterm
 bin/report_verification_code
 bin/extract_verification_code
