@@ -4,6 +4,8 @@
 {{- $desktopApps := promptBoolOnce . "desktopApps" "启用桌面应用及配置" $workstation -}}
 {{- $localServices := promptBoolOnce . "localServices" "安装本地数据库并启动已登记服务" false -}}
 {{- $tailscaleLanBypass := promptBoolOnce . "tailscaleLanBypass" "启用 Linux Tailscale LAN bypass 策略" false -}}
+{{- $agentAuth := promptBoolOnce . "agentAuth" "启用 Agent 独立 GitHub App 身份与 t3code 环境隔离" false -}}
+{{- $agentBroker := promptBoolOnce . "agentBroker" "在 Linux 上通过 process-compose 启动 Telegram 高危操作审批 Broker" false -}}
 {{- $magpieBaseURL := "" -}}
 {{- $magpieAPIKey := "" -}}
 
@@ -27,6 +29,12 @@
     # 在 Linux 安装并执行 Tailscale LAN bypass 策略，需要相关命令及 root/sudo。
     # 默认关闭；安装 Tailscale 本身不会自动启用此策略。
     tailscaleLanBypass = {{ $tailscaleLanBypass }}
+    # 启用后为 Linux t3code.service 写入 agent-auth drop-in（隔离 SSH_AUTH_SOCK 与 git/gh 凭据）。
+    # 默认关闭；填好 ~/.agent-home/config.env 后开启。
+    agentAuth = {{ $agentAuth }}
+    # 启用后在 Linux process-compose 中启动 agent-broker（Telegram 审批服务）。
+    # 默认关闭；填好 ~/.config/agent-broker/config.env 后开启。
+    agentBroker = {{ $agentBroker }}
     # 关闭上述开关只停止后续管理和安装，不删除已有文件、软件或运行中的服务。
 [data.magpie]
     baseURL = {{ $magpieBaseURL | quote }}

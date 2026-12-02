@@ -1,0 +1,10 @@
+;; 由 chezmoi 管理：macOS Agent 轻量 Seatbelt 沙箱。
+;; 允许访问项目目录与原生工具链，内核级拒绝读取个人 SSH、gh、AWS 及 1Password 凭据。
+(version 1)
+(allow default)
+
+(deny file-read* file-write*
+  (subpath "{{ .chezmoi.homeDir }}/.ssh")
+  (subpath "{{ .chezmoi.homeDir }}/.config/gh")
+  (subpath "{{ .chezmoi.homeDir }}/.aws")
+  (subpath "{{ .chezmoi.homeDir }}/Library/Group Containers/2BUA8C4S2C.com.1password"))

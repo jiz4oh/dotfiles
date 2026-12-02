@@ -1,0 +1,21 @@
+{
+  "_comment": "白名单动作清单：agent-broker 只允许执行此处登记且参数匹配正则的命令，绝不执行任意 shell。",
+  "actions": {
+    "gh-merge-pr": {
+      "description": "使用 Broker 侧高权限 gh 合并指定 PR（示例，按需调整）",
+      "params": {
+        "repo": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+        "pr": "^[0-9]+$"
+      },
+      "argv": ["gh", "pr", "merge", "{pr}", "--repo", "{repo}", "--squash", "--delete-branch"]
+    },
+    "gh-create-release": {
+      "description": "发布 GitHub Release（示例，按需调整）",
+      "params": {
+        "repo": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+        "tag": "^v[0-9]+\\.[0-9]+\\.[0-9]+(-[A-Za-z0-9.]+)?$"
+      },
+      "argv": ["gh", "release", "create", "{tag}", "--repo", "{repo}", "--generate-notes"]
+    }
+  }
+}

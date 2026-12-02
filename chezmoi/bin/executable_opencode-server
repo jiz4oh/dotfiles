@@ -25,4 +25,10 @@ fi
 
 "$HOME/bin/opencode-ensure-ai-provider" || true
 
+# 当 ~/.agent-home/config.env 已配置 GITHUB_APP_ID 时，自动在隔离凭据与沙箱中运行 opencode
+if [ -x "$HOME/bin/agent-run" ] && [ -r "$HOME/.agent-home/config.env" ] && \
+  grep -Eq '^[[:space:]]*(export[[:space:]]+)?GITHUB_APP_ID=["'\'']?[0-9]+' "$HOME/.agent-home/config.env"; then
+  exec "$HOME/bin/agent-run" opencode serve --service "$@"
+fi
+
 exec opencode serve --service "$@"

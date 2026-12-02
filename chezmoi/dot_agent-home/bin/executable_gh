@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Transparent gh wrapper for isolated agent sessions.
+# Fetches a fresh 1h GitHub App installation token on every invocation so
+# long-running daemons (opencode, t3) never hold a stale GH_TOKEN.
+set -euo pipefail
+
+AGENT_BIN="${AGENT_HOME:-$HOME/.agent-home}/bin"
+clean_path=""
+IFS=: read -r -a _parts <<< "${PATH:-}"
+for _p in "${_parts[@]}"; do
+  [ "$_p" = "$AGENT_BIN" ] && continue
+  clean_path="${clean_path:+$clean_path:}$_p"
+done
+
+real_gh="$(PATH="$clean_path" command -v gh || true)"
+if [ -z "$real_gh" ]; then
+  echo "agent-home/bin/gh: real gh binary not found in PATH" >&2
+  exit 127
+fi
+
+if [ -z "${GH_TOKEN:-}" ] && command -v git-credential-github-app >/dev/null 2>&1; then
+  if token="$(git-credential-github-app token 2>/dev/null)" && [ -n "$token" ]; then
+    export GH_TOKEN="$token"
+  fi
+fi
+
+exec "$real_gh" "$@"

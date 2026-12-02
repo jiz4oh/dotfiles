@@ -41,6 +41,7 @@ temp
 **/__pycache__
 
 {{- if ne .chezmoi.os "darwin" }}
+.agent-home/agent.sb
 bin/macos-askpass
 bin/new_wechat
 bin/open-kitty
@@ -61,9 +62,25 @@ Library/Application Support/**
 
 {{- if ne .chezmoi.os "linux" }}
 .config/systemd/user/process-compose.service
+.config/systemd/user/t3code.service.d/20-agent-auth.conf
+bin/agent-broker
+.config/agent-broker
+.config/agent-broker/**
+{{- end }}
+
+{{- if not $features.agentAuth }}
+.config/systemd/user/t3code.service.d/20-agent-auth.conf
 {{- end }}
 
 {{- if not $features.agentTools }}
+.agent-home
+.agent-home/**
+.config/agent-broker
+.config/agent-broker/**
+bin/git-credential-github-app
+bin/agent-run
+bin/agent-approve
+bin/agent-broker
 .secrets/shared/magpie
 .secrets/shared/magpie/**
 bin/process-compose-daemon

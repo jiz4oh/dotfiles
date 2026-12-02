@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Run a coding agent in an isolated credential context without affecting human shells.
+# - Drops SSH_AUTH_SOCK and disables personal SSH config
+# - Points git/gh to ~/.agent-home (GitHub App [bot] identity + 1h auto-refreshed token)
+# - On macOS, wraps execution in sandbox-exec to deny reading ~/.ssh, ~/.config/gh, ~/.aws, and 1Password
+set -euo pipefail
+
+use_sandbox=1
+if [ "${1:-}" = "--no-sandbox" ]; then
+  use_sandbox=0
+  shift
+fi
+
+if [ "$#" -eq 0 ]; then
+  echo "Usage: agent-run [--no-sandbox] <command> [args...]" >&2
+  exit 2
+fi
+
+AGENT_HOME="${AGENT_HOME:-$HOME/.agent-home}"
+
+unset SSH_AUTH_SOCK
+export GIT_SSH_COMMAND="ssh -F /dev/null -o IdentityAgent=none"
+export GIT_CONFIG_GLOBAL="$AGENT_HOME/gitconfig"
+export GH_CONFIG_DIR="$AGENT_HOME/gh"
+export AGENT_AUTH_ACTIVE=1
+
+if [ -d "$AGENT_HOME/bin" ]; then
+  case ":${PATH:-}:" in
+    *":$AGENT_HOME/bin:"*) ;;
+    *) export PATH="$AGENT_HOME/bin:${PATH:-}" ;;
+  esac
+fi
+
+if [ "$(uname -s)" = "Darwin" ] && [ "$use_sandbox" -eq 1 ]; then
+  SB_PROFILE="$AGENT_HOME/agent.sb"
+  if [ -r "$SB_PROFILE" ] && command -v sandbox-exec >/dev/null 2>&1; then
+    exec sandbox-exec -f "$SB_PROFILE" "$@"
+  fi
+fi
+
+exec "$@"

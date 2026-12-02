@@ -1,0 +1,9 @@
+# 由 chezmoi 管理（agentAuth = true 时生效）。
+# 隔离 t3code.service 及其子进程（antigravity / opencode / bash 工具）的个人 SSH 与 Git 凭据，
+# 强制走 ~/.agent-home 的 GitHub App 1h 短期 Token。
+[Service]
+UnsetEnvironment=SSH_AUTH_SOCK
+Environment=GIT_SSH_COMMAND="ssh -F /dev/null -o IdentityAgent=none"
+Environment=GIT_CONFIG_GLOBAL=%h/.agent-home/gitconfig
+Environment=GH_CONFIG_DIR=%h/.agent-home/gh
+Environment=AGENT_AUTH_ACTIVE=1

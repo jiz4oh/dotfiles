@@ -23,3 +23,16 @@ processes:
       signal: 15
       timeout_seconds: 10
 {{- end }}
+{{- if and (eq .chezmoi.os "linux") $features.agentBroker }}
+  agent-broker:
+    description: Telegram 高危操作审批 Broker（仅执行白名单动作）
+    command: agent-broker
+    working_dir: {{ .chezmoi.homeDir }}
+    log_location: {{ $state }}/agent-broker.log
+    availability:
+      restart: always
+      backoff_seconds: 3
+    shutdown:
+      signal: 15
+      timeout_seconds: 10
+{{- end }}

@@ -1,0 +1,40 @@
+{{- $agentAuth := get . "agentAuth" | default dict -}}
+{{- $botName := get $agentAuth "botName" | default "jiz4oh-agent[bot]" -}}
+{{- $botEmail := get $agentAuth "botEmail" | default "jiz4oh-agent[bot]@users.noreply.github.com" -}}
+# 由 chezmoi 管理：Agent 专用 Git 配置（通过 GIT_CONFIG_GLOBAL 生效，不影响人类日常 ~/.gitconfig）。
+[user]
+	name = {{ $botName }}
+	email = {{ $botEmail }}
+
+[core]
+	excludesfile = {{ .chezmoi.homeDir }}/.gitignore
+	autocrlf = input
+
+[commit]
+	gpgsign = false
+
+[tag]
+	gpgSign = false
+
+[fetch]
+	prune = true
+
+[push]
+	default = upstream
+	autoSetupRemote = true
+
+[credential]
+	helper =
+
+[credential "https://github.com"]
+	helper =
+	helper = !{{ .chezmoi.homeDir }}/bin/git-credential-github-app
+
+[credential "https://gist.github.com"]
+	helper =
+	helper = !{{ .chezmoi.homeDir }}/bin/git-credential-github-app
+
+# 强制将 ssh remote 重写为 https，走 GitHub App 1h 短期 Token，不接触个人 SSH 密钥。
+[url "https://github.com/"]
+	insteadOf = git@github.com:
+	insteadOf = ssh://git@github.com/

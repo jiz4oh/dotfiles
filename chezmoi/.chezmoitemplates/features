@@ -4,7 +4,7 @@
 {{- range $name := list "agentTools" "devTools" "desktopApps" -}}
   {{- $_ := set $features $name $workstation -}}
 {{- end -}}
-{{- range $name := list "localServices" "tailscaleLanBypass" -}}
+{{- range $name := list "localServices" "tailscaleLanBypass" "agentAuth" "agentBroker" -}}
   {{- $_ := set $features $name false -}}
 {{- end -}}
 {{- range $name, $default := $features -}}
