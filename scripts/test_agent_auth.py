@@ -150,6 +150,58 @@ class AgentBrokerSecurityTest(unittest.TestCase):
             self.assertIn("unauthorized_callback", events)
             self.assertIn("action_registered", events)
 
+    def test_approve_updates_card_before_command_finishes(self):
+        with tempfile.TemporaryDirectory() as td:
+            audit_file = Path(td) / "audit.jsonl"
+            state = BROKER.BrokerState({
+                "TG_BOT_TOKEN": "dummy",
+                "TG_ALLOWED_USER_ID": "777",
+                "BROKER_AUDIT_LOG": str(audit_file),
+            })
+
+            card_updates: list[tuple[float, str]] = []
+            card_updated = threading.Event()
+
+            class FakeTG:
+                def send_approval_card(self, chat_id, pending):
+                    def trigger():
+                        time.sleep(0.02)
+                        state._handle_callback(
+                            {"id": "cb_1", "from": {"id": 777}, "data": f"approve:{pending.request_id}"}
+                        )
+                    threading.Thread(target=trigger, daemon=True).start()
+                    return 99
+
+                def update_card(self, chat_id, mid, suffix, header):
+                    card_updates.append((time.monotonic(), suffix))
+                    card_updated.set()
+
+                def answer_callback(self, cid, text):
+                    time.sleep(0.2)
+
+            state.tg = FakeTG()
+            pending = BROKER.PendingRequest(
+                request_id="slowreq01",
+                action="slow-cmd",
+                params={},
+                summary="Slow op",
+                source_host="nuc",
+                argv=[sys.executable, "-c", "import time; time.sleep(0.25); print('done')"],
+                cwd=None,
+                expires_at=time.time() + 10,
+            )
+
+            res = state.execute_request(pending, timeout_sec=5)
+            finished_at = time.monotonic()
+
+            self.assertEqual(res["status"], "approved")
+            self.assertEqual(res["stdout"].strip(), "done")
+            self.assertTrue(card_updated.wait(timeout=1.0))
+            self.assertEqual(len(card_updates), 1)
+            updated_at, suffix = card_updates[0]
+            self.assertEqual(suffix, "✅ 已批准")
+            self.assertLess(updated_at, finished_at - 0.1)
+
 
 class GitHubAppCredentialHelperTest(unittest.TestCase):
     def test_jwt_signing_token_exchange_and_cache(self):

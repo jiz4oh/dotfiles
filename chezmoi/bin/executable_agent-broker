@@ -473,7 +473,9 @@ class BrokerState:
 
         if not self.allowed_user_id or from_id != self.allowed_user_id:
             if self.tg:
-                self.tg.answer_callback(cb_id, "Unauthorized user")
+                threading.Thread(
+                    target=self.tg.answer_callback, args=(cb_id, "Unauthorized user"), daemon=True
+                ).start()
             self.write_audit({"event": "unauthorized_callback", "from_id": from_id, "data": data})
             return
 
@@ -483,18 +485,20 @@ class BrokerState:
         if verb not in ("approve", "reject"):
             return
 
+        answer_text: str | None = None
         with self.lock:
             pending = self.pending.get(req_id)
             if not pending:
-                if self.tg:
-                    self.tg.answer_callback(cb_id, "Request already resolved or expired")
-                return
-            if pending.decision is None:
+                answer_text = "Request already resolved or expired"
+            elif pending.decision is None:
                 pending.decision = "approved" if verb == "approve" else "rejected"
                 pending.event.set()
-                label = "✅ Approved" if verb == "approve" else "❌ Rejected"
-                if self.tg:
-                    self.tg.answer_callback(cb_id, label)
+                answer_text = "✅ Approved" if verb == "approve" else "❌ Rejected"
+
+        if answer_text and self.tg:
+            threading.Thread(
+                target=self.tg.answer_callback, args=(cb_id, answer_text), daemon=True
+            ).start()
 
     def _action_env(self) -> dict[str, str]:
         env = os.environ.copy()
@@ -645,6 +649,13 @@ class BrokerState:
                 )
                 return {"request_id": pending.request_id, "status": decision, "returncode": None}
 
+            if pending.message_id is not None:
+                threading.Thread(
+                    target=self.tg.update_card,
+                    args=(self.chat_id, pending.message_id, "✅ 已批准", header),
+                    daemon=True,
+                ).start()
+
             proc = subprocess.run(
                 pending.argv,
                 cwd=pending.cwd,
@@ -657,9 +668,6 @@ class BrokerState:
             )
             stdout = proc.stdout[:MAX_OUTPUT_CHARS]
             stderr = proc.stderr[:MAX_OUTPUT_CHARS]
-            status_text = f"✅ 已批准并执行 (exit={proc.returncode})"
-            if pending.message_id is not None:
-                self.tg.update_card(self.chat_id, pending.message_id, status_text, header)
 
             self.write_audit(
                 {
