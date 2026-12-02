@@ -231,9 +231,7 @@ def validate_proposed_action(
     return cleaned
 
 
-def save_local_action(local_path: Path, name: str, spec: dict[str, Any]) -> None:
-    actions = load_policy(local_path)
-    actions[name] = spec
+def write_local_actions(local_path: Path, actions: dict[str, dict[str, Any]]) -> None:
     local_path.parent.mkdir(parents=True, exist_ok=True)
     os.chmod(local_path.parent, 0o700)
     fd, tmp_name = tempfile.mkstemp(dir=str(local_path.parent), prefix=".actions.local.")
@@ -249,6 +247,63 @@ def save_local_action(local_path: Path, name: str, spec: dict[str, Any]) -> None
         except OSError:
             pass
         raise
+
+
+def save_local_action(local_path: Path, name: str, spec: dict[str, Any]) -> None:
+    actions = load_policy(local_path)
+    actions[name] = spec
+    write_local_actions(local_path, actions)
+
+
+def delete_local_action(
+    local_path: Path,
+    query: str = "",
+    reply_message_id: int | None = None,
+    reply_text: str = "",
+) -> tuple[str, dict[str, Any]] | None:
+    actions = load_policy(local_path)
+    if not actions:
+        return None
+
+    target_name: str | None = None
+    if reply_message_id is not None:
+        for name, spec in actions.items():
+            if spec.get("message_id") == reply_message_id:
+                target_name = name
+                break
+
+    if target_name is None and reply_text:
+        for pat in (r"(?m)^动作名:\s*(\S+)", r"(?m)^动作:\s*(\S+)"):
+            m = re.search(pat, reply_text)
+            if m and m.group(1) in actions:
+                target_name = m.group(1)
+                break
+        if target_name is None:
+            m = re.search(r"(?m)^单号:\s*([0-9a-fA-F]+)", reply_text)
+            if m:
+                rid = m.group(1).lower()
+                for name, spec in actions.items():
+                    if str(spec.get("id", "")).lower() == rid:
+                        target_name = name
+                        break
+
+    if target_name is None and query:
+        q = query.strip()
+        if q in actions:
+            target_name = q
+        else:
+            q_low = q.lower()
+            for name, spec in actions.items():
+                if str(spec.get("id", "")).lower() == q_low:
+                    target_name = name
+                    break
+
+    if target_name is None:
+        return None
+
+    removed = actions.pop(target_name)
+    write_local_actions(local_path, actions)
+    return target_name, removed
 
 
 def render_action_command(
@@ -294,6 +349,45 @@ class PendingRequest:
     event: threading.Event = field(default_factory=threading.Event)
 
 
+def format_approval_card(pending: PendingRequest) -> str:
+    params_text = (
+        "\n".join(f"  - {k}: {v}" for k, v in pending.params.items())
+        if pending.params
+        else "  (none)"
+    )
+    cmd_preview = " ".join(shlex.quote(arg) for arg in pending.argv)
+    return (
+        f"🔐 Agent 高危操作审批\n\n"
+        f"来源主机: {pending.source_host}\n"
+        f"动作: {pending.action}\n"
+        f"摘要: {pending.summary}\n"
+        f"参数:\n{params_text}\n"
+        f"命令: {cmd_preview}\n"
+        f"单号: {pending.request_id[:8]}"
+    )
+
+
+def format_propose_card(
+    request_id: str, source_host: str, name: str, spec: dict[str, Any], summary: str
+) -> str:
+    params = spec.get("params", {})
+    params_text = (
+        "\n".join(f"  - {k}: {v}" for k, v in params.items()) if params else "  (none)"
+    )
+    cmd_preview = " ".join(shlex.quote(arg) for arg in spec["argv"])
+    return (
+        f"📝 Agent 申请注册新白名单动作\n\n"
+        f"来源主机: {source_host}\n"
+        f"动作名: {name}\n"
+        f"说明: {spec['description']}\n"
+        f"申请理由: {summary}\n"
+        f"参数正则:\n{params_text}\n"
+        f"命令模板: {cmd_preview}\n"
+        f"审批策略: 每次执行仍需 TG 确认\n"
+        f"单号: {request_id[:8]}"
+    )
+
+
 class TelegramClient:
     def __init__(self, bot_token: str) -> None:
         self.base_url = f"https://api.telegram.org/bot{bot_token}"
@@ -327,88 +421,74 @@ class TelegramClient:
             raise RuntimeError(f"Telegram API {method} error: {data}")
         return data
 
+    def send_message(
+        self,
+        chat_id: str,
+        text: str,
+        reply_to_message_id: int | None = None,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> int:
+        payload: dict[str, Any] = {"chat_id": chat_id, "text": text}
+        if reply_to_message_id is not None:
+            payload["reply_to_message_id"] = reply_to_message_id
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
+        resp = self.call("sendMessage", payload, timeout=15)
+        return int(resp["result"]["message_id"])
+
     def send_approval_card(self, chat_id: str, pending: PendingRequest) -> int:
-        params_text = (
-            "\n".join(f"  - {k}: {v}" for k, v in pending.params.items())
-            if pending.params
-            else "  (none)"
-        )
-        cmd_preview = " ".join(shlex.quote(arg) for arg in pending.argv)
-        text = (
-            f"🔐 Agent 高危操作审批\n\n"
-            f"来源主机: {pending.source_host}\n"
-            f"动作: {pending.action}\n"
-            f"摘要: {pending.summary}\n"
-            f"参数:\n{params_text}\n"
-            f"命令: {cmd_preview}\n"
-            f"单号: {pending.request_id[:8]}"
-        )
-        resp = self.call(
-            "sendMessage",
-            {
-                "chat_id": chat_id,
-                "text": text,
-                "reply_markup": {
-                    "inline_keyboard": [
-                        [
-                            {"text": "✅ Approve", "callback_data": f"approve:{pending.request_id}"},
-                            {"text": "❌ Reject", "callback_data": f"reject:{pending.request_id}"},
-                        ]
+        text = format_approval_card(pending)
+        return self.send_message(
+            chat_id,
+            text,
+            reply_markup={
+                "inline_keyboard": [
+                    [
+                        {"text": "✅ Approve", "callback_data": f"approve:{pending.request_id}"},
+                        {"text": "❌ Reject", "callback_data": f"reject:{pending.request_id}"},
                     ]
-                },
+                ]
             },
         )
-        return int(resp["result"]["message_id"])
 
     def send_propose_card(
         self, chat_id: str, request_id: str, source_host: str, name: str, spec: dict[str, Any], summary: str
     ) -> int:
-        params = spec.get("params", {})
-        params_text = (
-            "\n".join(f"  - {k}: {v}" for k, v in params.items()) if params else "  (none)"
-        )
-        cmd_preview = " ".join(shlex.quote(arg) for arg in spec["argv"])
-        text = (
-            f"📝 Agent 申请注册新白名单动作\n\n"
-            f"来源主机: {source_host}\n"
-            f"动作名: {name}\n"
-            f"说明: {spec['description']}\n"
-            f"申请理由: {summary}\n"
-            f"参数正则:\n{params_text}\n"
-            f"命令模板: {cmd_preview}\n"
-            f"审批策略: 每次执行仍需 TG 确认\n"
-            f"单号: {request_id[:8]}"
-        )
-        resp = self.call(
-            "sendMessage",
-            {
-                "chat_id": chat_id,
-                "text": text,
-                "reply_markup": {
-                    "inline_keyboard": [
-                        [
-                            {"text": "✅ Approve & Save", "callback_data": f"approve:{request_id}"},
-                            {"text": "❌ Reject", "callback_data": f"reject:{request_id}"},
-                        ]
+        text = format_propose_card(request_id, source_host, name, spec, summary)
+        return self.send_message(
+            chat_id,
+            text,
+            reply_markup={
+                "inline_keyboard": [
+                    [
+                        {"text": "✅ Approve", "callback_data": f"approve:{request_id}"},
+                        {"text": "❌ Reject", "callback_data": f"reject:{request_id}"},
                     ]
-                },
+                ]
             },
         )
-        return int(resp["result"]["message_id"])
 
-    def update_card(self, chat_id: str, message_id: int, suffix: str, original_summary: str) -> None:
+    def edit_message(
+        self,
+        chat_id: str,
+        message_id: int,
+        text: str,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> None:
+        payload: dict[str, Any] = {
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "text": text,
+        }
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
         try:
-            self.call(
-                "editMessageText",
-                {
-                    "chat_id": chat_id,
-                    "message_id": message_id,
-                    "text": f"{original_summary}\n\n结果: {suffix}",
-                },
-                timeout=10,
-            )
+            self.call("editMessageText", payload, timeout=10)
         except Exception as exc:
             sys.stderr.write(f"[agent-broker] failed to edit TG message: {exc}\n")
+
+    def update_card(self, chat_id: str, message_id: int, suffix: str, original_summary: str) -> None:
+        self.edit_message(chat_id, message_id, f"{original_summary}\n\n结果: {suffix}")
 
     def answer_callback(self, callback_id: str, text: str) -> None:
         try:
@@ -453,18 +533,89 @@ class BrokerState:
             try:
                 resp = self.tg.call(
                     "getUpdates",
-                    {"timeout": 25, "offset": offset, "allowed_updates": ["callback_query"]},
+                    {"timeout": 25, "offset": offset, "allowed_updates": ["callback_query", "message"]},
                     timeout=35,
                 )
                 for update in resp.get("result", []):
                     offset = max(offset, int(update["update_id"]) + 1)
                     cb = update.get("callback_query")
-                    if not cb:
+                    if cb:
+                        self._handle_callback(cb)
                         continue
-                    self._handle_callback(cb)
+                    msg = update.get("message")
+                    if msg:
+                        self._handle_message(msg)
             except Exception as exc:
                 sys.stderr.write(f"[agent-broker] getUpdates error: {exc}\n")
                 time.sleep(3)
+
+    def _build_revoke_list_view(self, actions: dict[str, dict[str, Any]]) -> tuple[str, dict[str, Any] | None]:
+        if not actions:
+            return "当前 actions.local.json 为空，没有可撤销的动作。", None
+        lines = ["🗂 已注册的本地白名单动作（点击按钮或回复审批消息发 /revoke 撤销）：", ""]
+        keyboard: list[list[dict[str, str]]] = []
+        for name, spec in actions.items():
+            aid = str(spec.get("id", "")).strip()
+            tag = f"[{aid}] " if aid else ""
+            desc = str(spec.get("description", "")).strip()
+            lines.append(f"• {tag}{name}" + (f" — {desc}" if desc else ""))
+            keyboard.append([{"text": f"🗑 撤销 {tag}{name}", "callback_data": f"revoke:{name}"}])
+        return "\n".join(lines), {"inline_keyboard": keyboard}
+
+    def _handle_message(self, msg: dict[str, Any]) -> None:
+        text = str(msg.get("text", "")).strip()
+        if not text:
+            return
+        parts = text.split(None, 1)
+        cmd = parts[0].split("@", 1)[0].lower()
+        if cmd != "/revoke":
+            return
+
+        from_id = str(msg.get("from", {}).get("id", ""))
+        if not self.allowed_user_id or from_id != self.allowed_user_id:
+            self.write_audit({"event": "unauthorized_command", "from_id": from_id, "text": text})
+            return
+
+        chat_id = str(msg.get("chat", {}).get("id", "")) or self.chat_id
+        msg_id = msg.get("message_id")
+        arg = parts[1].strip() if len(parts) > 1 else ""
+        reply_msg = msg.get("reply_to_message") or {}
+        reply_mid = reply_msg.get("message_id")
+        reply_text = str(reply_msg.get("text", "") or reply_msg.get("caption", ""))
+
+        if arg or reply_mid is not None:
+            with self.lock:
+                removed = delete_local_action(
+                    self.local_policy_path,
+                    query=arg,
+                    reply_message_id=int(reply_mid) if reply_mid is not None else None,
+                    reply_text=reply_text,
+                )
+            if removed:
+                name, spec = removed
+                aid = str(spec.get("id", "")).strip()
+                suffix = f" ({aid})" if aid else ""
+                self.write_audit({"event": "action_revoked", "action": name, "action_id": aid, "via": "command"})
+                reply = f"🗑 已撤销本地白名单动作: {name}{suffix}"
+            else:
+                reply = "未在 actions.local.json 中找到对应的动作（可能已撤销，或属于静态 actions.json）。"
+            if self.tg:
+                threading.Thread(
+                    target=self.tg.send_message,
+                    args=(chat_id, reply, int(msg_id) if msg_id is not None else None),
+                    daemon=True,
+                ).start()
+            return
+
+        with self.lock:
+            actions = load_policy(self.local_policy_path)
+        list_text, markup = self._build_revoke_list_view(actions)
+        if self.tg:
+            threading.Thread(
+                target=self.tg.send_message,
+                args=(chat_id, list_text, int(msg_id) if msg_id is not None else None, markup),
+                daemon=True,
+            ).start()
 
     def _handle_callback(self, cb: dict[str, Any]) -> None:
         cb_id = str(cb.get("id", ""))
@@ -481,10 +632,39 @@ class BrokerState:
 
         if ":" not in data:
             return
-        verb, req_id = data.split(":", 1)
+        verb, target = data.split(":", 1)
+
+        if verb == "revoke":
+            with self.lock:
+                removed = delete_local_action(self.local_policy_path, query=target)
+                remaining = load_policy(self.local_policy_path)
+            if removed:
+                name, spec = removed
+                aid = str(spec.get("id", "")).strip()
+                self.write_audit({"event": "action_revoked", "action": name, "action_id": aid, "via": "button"})
+                answer = f"🗑 已撤销 {name}"
+            else:
+                answer = "动作已不存在"
+            cb_msg = cb.get("message") or {}
+            cb_chat_id = str(cb_msg.get("chat", {}).get("id", "")) or self.chat_id
+            cb_mid = cb_msg.get("message_id")
+            if self.tg:
+                threading.Thread(
+                    target=self.tg.answer_callback, args=(cb_id, answer), daemon=True
+                ).start()
+                if cb_mid is not None:
+                    list_text, markup = self._build_revoke_list_view(remaining)
+                    threading.Thread(
+                        target=self.tg.edit_message,
+                        args=(cb_chat_id, int(cb_mid), list_text, markup),
+                        daemon=True,
+                    ).start()
+            return
+
         if verb not in ("approve", "reject"):
             return
 
+        req_id = target
         answer_text: str | None = None
         with self.lock:
             pending = self.pending.get(req_id)
@@ -568,6 +748,7 @@ class BrokerState:
         with self.lock:
             self.pending[req_id] = pending
 
+        card_text = format_propose_card(req_id, source_host, name, spec, summary)
         try:
             pending.message_id = self.tg.send_propose_card(
                 self.chat_id, req_id, source_host, name, spec, summary
@@ -579,11 +760,14 @@ class BrokerState:
                 decision = pending.decision
                 self.pending.pop(req_id, None)
 
-            header = f"📝 注册动作 {name} ({source_host}) — {summary}"
             if decision != "approved":
                 status_text = "❌ 已拒绝" if decision == "rejected" else "⏱ 已超时（默认拒绝）"
                 if pending.message_id is not None:
-                    self.tg.update_card(self.chat_id, pending.message_id, status_text, header)
+                    threading.Thread(
+                        target=self.tg.update_card,
+                        args=(self.chat_id, pending.message_id, status_text, card_text),
+                        daemon=True,
+                    ).start()
                 self.write_audit(
                     {
                         "event": "action_proposal_denied",
@@ -595,14 +779,24 @@ class BrokerState:
                 )
                 return {"request_id": req_id, "status": decision, "action": name}
 
-            save_local_action(self.local_policy_path, name, spec)
+            spec_to_save = dict(spec)
+            spec_to_save["id"] = req_id[:8]
             if pending.message_id is not None:
-                self.tg.update_card(self.chat_id, pending.message_id, "✅ 已批准并写入 actions.local.json", header)
+                spec_to_save["message_id"] = pending.message_id
+            with self.lock:
+                save_local_action(self.local_policy_path, name, spec_to_save)
+            if pending.message_id is not None:
+                threading.Thread(
+                    target=self.tg.update_card,
+                    args=(self.chat_id, pending.message_id, "✅ 已批准", card_text),
+                    daemon=True,
+                ).start()
             self.write_audit(
                 {
                     "event": "action_registered",
                     "request_id": req_id,
                     "action": name,
+                    "action_id": req_id[:8],
                     "source_host": source_host,
                     "argv": spec["argv"],
                 }
@@ -611,6 +805,7 @@ class BrokerState:
                 "request_id": req_id,
                 "status": "approved",
                 "action": name,
+                "action_id": req_id[:8],
                 "local_policy_file": str(self.local_policy_path),
             }
         finally:
@@ -624,6 +819,7 @@ class BrokerState:
         with self.lock:
             self.pending[pending.request_id] = pending
 
+        card_text = format_approval_card(pending)
         try:
             pending.message_id = self.tg.send_approval_card(self.chat_id, pending)
             signaled = pending.event.wait(timeout=timeout_sec)
@@ -633,11 +829,14 @@ class BrokerState:
                 decision = pending.decision
                 self.pending.pop(pending.request_id, None)
 
-            header = f"🔐 {pending.action} ({pending.source_host}) — {pending.summary}"
             if decision != "approved":
                 status_text = "❌ 已拒绝" if decision == "rejected" else "⏱ 已超时（默认拒绝）"
                 if pending.message_id is not None:
-                    self.tg.update_card(self.chat_id, pending.message_id, status_text, header)
+                    threading.Thread(
+                        target=self.tg.update_card,
+                        args=(self.chat_id, pending.message_id, status_text, card_text),
+                        daemon=True,
+                    ).start()
                 self.write_audit(
                     {
                         "event": "request_denied",
@@ -652,7 +851,7 @@ class BrokerState:
             if pending.message_id is not None:
                 threading.Thread(
                     target=self.tg.update_card,
-                    args=(self.chat_id, pending.message_id, "✅ 已批准", header),
+                    args=(self.chat_id, pending.message_id, "✅ 已批准", card_text),
                     daemon=True,
                 ).start()
 

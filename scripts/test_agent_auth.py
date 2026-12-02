@@ -173,7 +173,7 @@ class AgentBrokerSecurityTest(unittest.TestCase):
                     return 99
 
                 def update_card(self, chat_id, mid, suffix, header):
-                    card_updates.append((time.monotonic(), suffix))
+                    card_updates.append((time.monotonic(), suffix, header))
                     card_updated.set()
 
                 def answer_callback(self, cid, text):
@@ -183,7 +183,7 @@ class AgentBrokerSecurityTest(unittest.TestCase):
             pending = BROKER.PendingRequest(
                 request_id="slowreq01",
                 action="slow-cmd",
-                params={},
+                params={"env": "prod"},
                 summary="Slow op",
                 source_host="nuc",
                 argv=[sys.executable, "-c", "import time; time.sleep(0.25); print('done')"],
@@ -198,9 +198,138 @@ class AgentBrokerSecurityTest(unittest.TestCase):
             self.assertEqual(res["stdout"].strip(), "done")
             self.assertTrue(card_updated.wait(timeout=1.0))
             self.assertEqual(len(card_updates), 1)
-            updated_at, suffix = card_updates[0]
+            updated_at, suffix, card_text = card_updates[0]
             self.assertEqual(suffix, "✅ 已批准")
+            self.assertIn("动作: slow-cmd", card_text)
+            self.assertIn("env: prod", card_text)
+            self.assertIn("单号: slowreq0", card_text)
             self.assertLess(updated_at, finished_at - 0.1)
+
+    def test_revoke_by_reply_id_button_and_authz(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            local_file = td_path / "actions.local.json"
+            audit_file = td_path / "audit.jsonl"
+            BROKER.write_local_actions(
+                local_file,
+                {
+                    "act-reply": {
+                        "id": "1111aaaa",
+                        "message_id": 501,
+                        "description": "Reply target",
+                        "params": {},
+                        "argv": ["/bin/echo", "1"],
+                        "auto_approve": False,
+                    },
+                    "act-text": {
+                        "description": "Legacy without message_id",
+                        "params": {},
+                        "argv": ["/bin/echo", "2"],
+                        "auto_approve": False,
+                    },
+                    "act-id": {
+                        "id": "2222bbbb",
+                        "message_id": 503,
+                        "description": "ID target",
+                        "params": {},
+                        "argv": ["/bin/echo", "3"],
+                        "auto_approve": False,
+                    },
+                    "act-btn": {
+                        "id": "3333cccc",
+                        "message_id": 504,
+                        "description": "Button target",
+                        "params": {},
+                        "argv": ["/bin/echo", "4"],
+                        "auto_approve": False,
+                    },
+                },
+            )
+
+            sent_messages: list[tuple[str, dict | None]] = []
+            edited_messages: list[tuple[int, str, dict | None]] = []
+            done_event = threading.Event()
+
+            class FakeTG:
+                def send_message(self, chat_id, text, reply_to_message_id=None, reply_markup=None):
+                    sent_messages.append((text, reply_markup))
+                    done_event.set()
+                    return 900
+
+                def edit_message(self, chat_id, message_id, text, reply_markup=None):
+                    edited_messages.append((message_id, text, reply_markup))
+                    done_event.set()
+
+                def answer_callback(self, cid, text):
+                    pass
+
+            state = BROKER.BrokerState({
+                "TG_BOT_TOKEN": "dummy",
+                "TG_ALLOWED_USER_ID": "777",
+                "BROKER_LOCAL_POLICY_FILE": str(local_file),
+                "BROKER_AUDIT_LOG": str(audit_file),
+            })
+            state.tg = FakeTG()
+
+            # 1) Unauthorized /revoke is ignored
+            state._handle_message({
+                "message_id": 10,
+                "from": {"id": 999},
+                "chat": {"id": 999},
+                "text": "/revoke 1111aaaa",
+            })
+            self.assertIn("act-reply", BROKER.load_policy(local_file))
+
+            # 2) Reply to approval card by message_id
+            done_event.clear()
+            state._handle_message({
+                "message_id": 11,
+                "from": {"id": 777},
+                "chat": {"id": 777},
+                "text": "/revoke",
+                "reply_to_message": {"message_id": 501, "text": "anything"},
+            })
+            self.assertTrue(done_event.wait(timeout=1.0))
+            self.assertNotIn("act-reply", BROKER.load_policy(local_file))
+
+            # 3) Reply to legacy card matched by card text
+            done_event.clear()
+            state._handle_message({
+                "message_id": 12,
+                "from": {"id": 777},
+                "chat": {"id": 777},
+                "text": "/revoke",
+                "reply_to_message": {"message_id": 999, "text": "📝 Agent\n动作名: act-text\n单号: deadbeef"},
+            })
+            self.assertTrue(done_event.wait(timeout=1.0))
+            self.assertNotIn("act-text", BROKER.load_policy(local_file))
+
+            # 4) /revoke <short-id>
+            done_event.clear()
+            state._handle_message({
+                "message_id": 13,
+                "from": {"id": 777},
+                "chat": {"id": 777},
+                "text": "/revoke 2222bbbb",
+            })
+            self.assertTrue(done_event.wait(timeout=1.0))
+            self.assertNotIn("act-id", BROKER.load_policy(local_file))
+
+            # 5) /revoke button callback
+            done_event.clear()
+            state._handle_callback({
+                "id": "cb_rev",
+                "from": {"id": 777},
+                "data": "revoke:act-btn",
+                "message": {"chat": {"id": 777}, "message_id": 900},
+            })
+            self.assertTrue(done_event.wait(timeout=1.0))
+            self.assertEqual(BROKER.load_policy(local_file), {})
+            self.assertTrue(any("为空" in text for _, text, _ in edited_messages))
+
+            events = [json.loads(line)["event"] for line in audit_file.read_text().splitlines()]
+            self.assertIn("unauthorized_command", events)
+            self.assertEqual(events.count("action_revoked"), 4)
 
 
 class GitHubAppCredentialHelperTest(unittest.TestCase):
