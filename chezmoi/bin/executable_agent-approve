@@ -4,6 +4,7 @@
 Usage:
   agent-approve list
   agent-approve request <action> --summary "Deploy v1.2" [--param key=value ...] [--timeout 300]
+  agent-approve propose <action> --description "..." --summary "..." [--param-regex k=^...$] [--cwd /dir] -- <argv...>
 """
 
 from __future__ import annotations
@@ -83,6 +84,15 @@ def main(argv: list[str]) -> int:
     req_p.add_argument("--param", action="append", default=[], help="Action parameter as key=value")
     req_p.add_argument("--timeout", type=int, default=300, help="Approval timeout in seconds (10-600)")
 
+    prop_p = sub.add_parser("propose", help="Propose a new allowlisted action for Telegram approval")
+    prop_p.add_argument("action", help="New action name (e.g. deploy-myapp)")
+    prop_p.add_argument("--description", required=True, help="Short description of what the action does")
+    prop_p.add_argument("--summary", required=True, help="Why this action should be added")
+    prop_p.add_argument("--param-regex", action="append", default=[], help="Parameter regex as key=^pattern$")
+    prop_p.add_argument("--cwd", default="", help="Optional working directory")
+    prop_p.add_argument("--timeout", type=int, default=300, help="Approval timeout in seconds (10-600)")
+    prop_p.add_argument("argv", nargs=argparse.REMAINDER, help="Command argv template after '--'")
+
     args = parser.parse_args(argv)
     cfg = load_client_config()
     base_url = cfg.get("AGENT_BROKER_URL", "http://127.0.0.1:18790")
@@ -92,6 +102,35 @@ def main(argv: list[str]) -> int:
         status, body = api_call(base_url, "/v1/actions", secret, timeout=15)
         print(json.dumps(body, indent=2, ensure_ascii=False))
         return 0 if status == 200 else 1
+
+    if args.cmd == "propose":
+        cmd_argv = list(args.argv)
+        if cmd_argv and cmd_argv[0] == "--":
+            cmd_argv = cmd_argv[1:]
+        if not cmd_argv:
+            sys.stderr.write("Missing command argv after '--'\n")
+            return 2
+        param_regex: dict[str, str] = {}
+        for item in args.param_regex:
+            if "=" not in item:
+                sys.stderr.write(f"Invalid --param-regex {item!r}; expected key=^pattern$\n")
+                return 2
+            k, v = item.split("=", 1)
+            param_regex[k] = v
+        payload: dict[str, object] = {
+            "action": args.action,
+            "description": args.description,
+            "summary": args.summary,
+            "params": param_regex,
+            "argv": cmd_argv,
+            "source_host": socket.gethostname(),
+            "timeout": args.timeout,
+        }
+        if args.cwd:
+            payload["cwd"] = args.cwd
+        status, body = api_call(base_url, "/v1/propose", secret, payload=payload, timeout=args.timeout + 30)
+        print(json.dumps(body, indent=2, ensure_ascii=False))
+        return 0 if status == 200 and body.get("status") == "approved" else 1
 
     params: dict[str, str] = {}
     for item in args.param:
@@ -115,7 +154,7 @@ def main(argv: list[str]) -> int:
         timeout=args.timeout + 30,
     )
     print(json.dumps(body, indent=2, ensure_ascii=False))
-    if status == 200 and body.get("status") == "approved":
+    if status == 200 and body.get("status") in ("approved", "auto_approved"):
         return int(body.get("returncode") or 0)
     return 1
 
