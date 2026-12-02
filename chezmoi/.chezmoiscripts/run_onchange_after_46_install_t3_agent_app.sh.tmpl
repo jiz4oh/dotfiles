@@ -1,0 +1,62 @@
+{{- $features := includeTemplate "features" . | fromJson -}}
+{{- if and (eq .chezmoi.os "darwin") $features.agentTools -}}
+#!/usr/bin/env bash
+# 生成 ~/Applications/T3 Agent.app 轻量启动器：
+# 点击 Dock / Spotlight 即可通过 ~/bin/open-t3 以隔离 Agent 凭据启动 T3 Code，
+# 不修改原版 T3 Code.app 的签名，也不怕升级覆盖。
+set -euo pipefail
+
+APP_DIR="$HOME/Applications/T3 Agent.app"
+CONTENTS="$APP_DIR/Contents"
+MACOS_DIR="$CONTENTS/MacOS"
+RES_DIR="$CONTENTS/Resources"
+
+mkdir -p "$MACOS_DIR" "$RES_DIR"
+
+# 复用原版 T3 Code.app 图标（如已安装）
+ICON_KEY=""
+for src_app in "/Applications/T3 Code.app" "$HOME/Applications/T3 Code.app" "/Applications/T3 Code (Alpha).app"; do
+  if [ -d "$src_app/Contents/Resources" ]; then
+    icns="$(find "$src_app/Contents/Resources" -maxdepth 1 -name '*.icns' | head -n 1 || true)"
+    if [ -n "$icns" ]; then
+      cp -f "$icns" "$RES_DIR/AppIcon.icns"
+      ICON_KEY=$'  <key>CFBundleIconFile</key>\n  <string>AppIcon</string>'
+      break
+    fi
+  fi
+done
+
+cat > "$CONTENTS/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key>
+  <string>T3 Agent</string>
+  <key>CFBundleDisplayName</key>
+  <string>T3 Agent</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.jiz4oh.t3-agent-launcher</string>
+  <key>CFBundleVersion</key>
+  <string>1.0</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleExecutable</key>
+  <string>T3 Agent</string>
+  <key>LSUIElement</key>
+  <true/>
+${ICON_KEY}
+</dict>
+</plist>
+PLIST
+
+cat > "$MACOS_DIR/T3 Agent" <<'LAUNCHER'
+#!/usr/bin/env bash
+export PATH="$HOME/bin:$HOME/.local/share/mise/shims:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+exec "$HOME/bin/open-t3"
+LAUNCHER
+
+chmod +x "$MACOS_DIR/T3 Agent"
+touch "$APP_DIR"
+echo "[t3-agent-app] installed: $APP_DIR"
+{{- end -}}
