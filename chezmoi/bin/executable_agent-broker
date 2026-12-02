@@ -10,6 +10,7 @@ allowlisted actions from actions.json using subprocess(shell=False).
 from __future__ import annotations
 
 import hmac
+import html
 import json
 import os
 import re
@@ -426,12 +427,15 @@ class TelegramClient:
         text: str,
         reply_to_message_id: int | None = None,
         reply_markup: dict[str, Any] | None = None,
+        parse_mode: str | None = None,
     ) -> int:
         payload: dict[str, Any] = {"chat_id": chat_id, "text": text}
         if reply_to_message_id is not None:
             payload["reply_to_message_id"] = reply_to_message_id
         if reply_markup is not None:
             payload["reply_markup"] = reply_markup
+        if parse_mode is not None:
+            payload["parse_mode"] = parse_mode
         resp = self.call("sendMessage", payload, timeout=15)
         return int(resp["result"]["message_id"])
 
@@ -476,6 +480,7 @@ class TelegramClient:
         message_id: int,
         text: str,
         reply_markup: dict[str, Any] | None = None,
+        parse_mode: str | None = None,
     ) -> None:
         payload: dict[str, Any] = {
             "chat_id": chat_id,
@@ -484,6 +489,8 @@ class TelegramClient:
         }
         if reply_markup is not None:
             payload["reply_markup"] = reply_markup
+        if parse_mode is not None:
+            payload["parse_mode"] = parse_mode
         try:
             self.call("editMessageText", payload, timeout=10)
         except Exception as exc:
@@ -553,17 +560,24 @@ class BrokerState:
 
     def _build_revoke_list_view(self, actions: dict[str, dict[str, Any]]) -> tuple[str, dict[str, Any] | None]:
         if not actions:
-            return "当前 actions.local.json 为空，没有可撤销的动作。", None
-        lines = ["🗂 已注册的本地白名单动作（点击按钮或回复审批消息发 /revoke 撤销）：", ""]
+            return "<b>🗂 本地白名单动作</b>\n\n<i>当前 actions.local.json 为空，没有可撤销的动作。</i>", None
+        blocks = [f"<b>🗂 本地白名单动作（{len(actions)}）</b>"]
         keyboard: list[list[dict[str, str]]] = []
-        for name, spec in actions.items():
+        for idx, (name, spec) in enumerate(actions.items(), 1):
             aid = str(spec.get("id", "")).strip()
-            tag = f"[{aid}] " if aid else ""
-            mode = "⚡免审 " if spec.get("auto_approve") else ""
+            mode = "⚡ 长期免审" if spec.get("auto_approve") else "🔐 每次确认"
+            meta = f"{mode} · ID: <code>{html.escape(aid)}</code>" if aid else mode
             desc = str(spec.get("description", "")).strip()
-            lines.append(f"• {tag}{mode}{name}" + (f" — {desc}" if desc else ""))
-            keyboard.append([{"text": f"🗑 撤销 {tag}{name}", "callback_data": f"revoke:{name}"}])
-        return "\n".join(lines), {"inline_keyboard": keyboard}
+            block_lines = [
+                f"<b>{idx}.</b> <code>{html.escape(name)}</code>",
+                meta,
+            ]
+            if desc:
+                block_lines.append(f"<blockquote>{html.escape(desc)}</blockquote>")
+            blocks.append("\n".join(block_lines))
+            keyboard.append([{"text": f"🗑 撤销 #{idx} · {name}", "callback_data": f"revoke:{name}"}])
+        blocks.append("<i>点击下方按钮，或直接回复原审批消息发 /revoke 撤销</i>")
+        return "\n\n".join(blocks), {"inline_keyboard": keyboard}
 
     def _handle_message(self, msg: dict[str, Any]) -> None:
         text = str(msg.get("text", "")).strip()
@@ -616,7 +630,7 @@ class BrokerState:
         if self.tg:
             threading.Thread(
                 target=self.tg.send_message,
-                args=(chat_id, list_text, int(msg_id) if msg_id is not None else None, markup),
+                args=(chat_id, list_text, int(msg_id) if msg_id is not None else None, markup, "HTML"),
                 daemon=True,
             ).start()
 
@@ -659,7 +673,7 @@ class BrokerState:
                     list_text, markup = self._build_revoke_list_view(remaining)
                     threading.Thread(
                         target=self.tg.edit_message,
-                        args=(cb_chat_id, int(cb_mid), list_text, markup),
+                        args=(cb_chat_id, int(cb_mid), list_text, markup, "HTML"),
                         daemon=True,
                     ).start()
             return

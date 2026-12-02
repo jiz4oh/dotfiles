@@ -256,26 +256,26 @@ class AgentBrokerSecurityTest(unittest.TestCase):
                     "act-btn": {
                         "id": "3333cccc",
                         "message_id": 504,
-                        "description": "Button target",
+                        "description": "Button <target> & check",
                         "params": {},
                         "argv": ["/bin/echo", "4"],
-                        "auto_approve": False,
+                        "auto_approve": True,
                     },
                 },
             )
 
-            sent_messages: list[tuple[str, dict | None]] = []
-            edited_messages: list[tuple[int, str, dict | None]] = []
+            sent_messages: list[tuple[str, dict | None, str | None]] = []
+            edited_messages: list[tuple[int, str, dict | None, str | None]] = []
             done_event = threading.Event()
 
             class FakeTG:
-                def send_message(self, chat_id, text, reply_to_message_id=None, reply_markup=None):
-                    sent_messages.append((text, reply_markup))
+                def send_message(self, chat_id, text, reply_to_message_id=None, reply_markup=None, parse_mode=None):
+                    sent_messages.append((text, reply_markup, parse_mode))
                     done_event.set()
                     return 900
 
-                def edit_message(self, chat_id, message_id, text, reply_markup=None):
-                    edited_messages.append((message_id, text, reply_markup))
+                def edit_message(self, chat_id, message_id, text, reply_markup=None, parse_mode=None):
+                    edited_messages.append((message_id, text, reply_markup, parse_mode))
                     done_event.set()
 
                 def answer_callback(self, cid, text):
@@ -288,6 +288,21 @@ class AgentBrokerSecurityTest(unittest.TestCase):
                 "BROKER_AUDIT_LOG": str(audit_file),
             })
             state.tg = FakeTG()
+
+            # 0) /revoke list renders escaped HTML cards
+            done_event.clear()
+            state._handle_message({
+                "message_id": 9,
+                "from": {"id": 777},
+                "chat": {"id": 777},
+                "text": "/revoke",
+            })
+            self.assertTrue(done_event.wait(timeout=1.0))
+            list_text, list_markup, list_mode = sent_messages[-1]
+            self.assertEqual(list_mode, "HTML")
+            self.assertIn("<blockquote>Button &lt;target&gt; &amp; check</blockquote>", list_text)
+            self.assertIn("⚡ 长期免审", list_text)
+            self.assertIsNotNone(list_markup)
 
             # 1) Unauthorized /revoke is ignored
             state._handle_message({
@@ -343,7 +358,7 @@ class AgentBrokerSecurityTest(unittest.TestCase):
             })
             self.assertTrue(done_event.wait(timeout=1.0))
             self.assertEqual(BROKER.load_policy(local_file), {})
-            self.assertTrue(any("为空" in text for _, text, _ in edited_messages))
+            self.assertTrue(any("为空" in text and mode == "HTML" for _, text, _, mode in edited_messages))
 
             events = [json.loads(line)["event"] for line in audit_file.read_text().splitlines()]
             self.assertIn("unauthorized_command", events)
