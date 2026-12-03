@@ -44,6 +44,8 @@ opencode:
 
     disabled_providers:
       - openrouter
+      - openai
+      - deepseek
 
     # The official ponytail plugin (plugins.toml) injects the ruleset every turn;
     # hide its `ponytail` skill from agents so they don't load the same rules again.
