@@ -101,9 +101,19 @@ def load_policy(policy_path: Path) -> dict[str, dict[str, Any]]:
 def load_merged_policy(base_path: Path, local_path: Path) -> dict[str, dict[str, Any]]:
     base_actions = load_policy(base_path)
     local_actions = load_policy(local_path)
-    merged = dict(local_actions)
-    # Static chezmoi-managed baseline actions cannot be shadowed by local overrides.
-    merged.update(base_actions)
+    merged: dict[str, dict[str, Any]] = {}
+    for name, spec in local_actions.items():
+        if name not in base_actions and not spec.get("override_only"):
+            merged[name] = dict(spec)
+    # Static chezmoi-managed baseline actions cannot have argv/params shadowed by local overrides,
+    # but a TG-approved local override may promote auto_approve/notify (revocable via /revoke).
+    for name, base_spec in base_actions.items():
+        entry = dict(base_spec)
+        local_override = local_actions.get(name)
+        if local_override and bool(local_override.get("auto_approve", False)):
+            entry["auto_approve"] = True
+            entry["notify"] = bool(local_override.get("notify", True))
+        merged[name] = entry
     return merged
 
 
@@ -453,7 +463,10 @@ class TelegramClient:
                     [
                         {"text": "✅ Approve", "callback_data": f"approve:{pending.request_id}"},
                         {"text": "❌ Reject", "callback_data": f"reject:{pending.request_id}"},
-                    ]
+                    ],
+                    [
+                        {"text": "⚡ 批准并后续免审", "callback_data": f"approve_auto:{pending.request_id}"},
+                    ],
                 ]
             },
         )
@@ -795,10 +808,10 @@ class BrokerState:
             if not pending:
                 answer_text = "Request already resolved or expired"
             elif pending.decision is None:
-                if verb == "approve_auto" and pending.action.startswith("propose:"):
+                if verb == "approve_auto":
                     pending.decision = "approved_auto"
                     answer_text = "⚡ Approved (auto)"
-                elif verb in ("approve", "approve_auto"):
+                elif verb == "approve":
                     pending.decision = "approved"
                     answer_text = "✅ Approved"
                 else:
@@ -1018,7 +1031,7 @@ class BrokerState:
                 decision = pending.decision
                 self.pending.pop(pending.request_id, None)
 
-            if decision != "approved":
+            if decision not in ("approved", "approved_auto"):
                 status_text = "❌ 已拒绝" if decision == "rejected" else "⏱ 已超时（默认拒绝）"
                 if pending.message_id is not None:
                     threading.Thread(
@@ -1037,10 +1050,46 @@ class BrokerState:
                 )
                 return {"request_id": pending.request_id, "status": decision, "returncode": None}
 
+            promoted = decision == "approved_auto"
+            if promoted:
+                with self.lock:
+                    local_actions = load_policy(self.local_policy_path)
+                    base_actions = load_policy(self.policy_path)
+                    existing = local_actions.get(pending.action)
+                    if existing and not existing.get("override_only"):
+                        updated = dict(existing)
+                        updated["auto_approve"] = True
+                        updated["notify"] = True
+                        updated.setdefault("id", pending.request_id[:8])
+                        if pending.message_id is not None:
+                            updated["message_id"] = pending.message_id
+                        save_local_action(self.local_policy_path, pending.action, updated)
+                    elif pending.action in base_actions:
+                        base_desc = str(base_actions[pending.action].get("description", "")).strip()
+                        override_spec: dict[str, Any] = {
+                            "description": base_desc or f"免审覆盖: {pending.action}",
+                            "auto_approve": True,
+                            "notify": True,
+                            "override_only": True,
+                            "id": pending.request_id[:8],
+                        }
+                        if pending.message_id is not None:
+                            override_spec["message_id"] = pending.message_id
+                        save_local_action(self.local_policy_path, pending.action, override_spec)
+                self.write_audit(
+                    {
+                        "event": "action_promoted_auto_approve",
+                        "request_id": pending.request_id,
+                        "action": pending.action,
+                        "source_host": pending.source_host,
+                    }
+                )
+
+            approved_label = "⚡ 已批准（后续免审 + 静音审计）" if promoted else "✅ 已批准"
             if pending.message_id is not None:
                 threading.Thread(
                     target=self.tg.update_card,
-                    args=(self.chat_id, pending.message_id, "✅ 已批准", card_text),
+                    args=(self.chat_id, pending.message_id, approved_label, card_text),
                     daemon=True,
                 ).start()
 

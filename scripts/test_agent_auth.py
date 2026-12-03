@@ -457,6 +457,83 @@ class AgentBrokerSecurityTest(unittest.TestCase):
             self.assertNotIn("第 ", after_html)
             self.assertEqual(len(after_markup["inline_keyboard"]), 5)
 
+    def test_promote_action_to_auto_approve_and_revoke_restores_static(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            base_file = td_path / "actions.json"
+            local_file = td_path / "actions.local.json"
+            audit_file = td_path / "audit.jsonl"
+            base_file.write_text(json.dumps({
+                "actions": {
+                    "ping": {
+                        "description": "Static ping",
+                        "params": {},
+                        "argv": ["/bin/echo", "static-ping"],
+                    }
+                }
+            }))
+
+            state = BROKER.BrokerState({
+                "TG_BOT_TOKEN": "dummy",
+                "TG_ALLOWED_USER_ID": "777",
+                "BROKER_POLICY_FILE": str(base_file),
+                "BROKER_LOCAL_POLICY_FILE": str(local_file),
+                "BROKER_AUDIT_LOG": str(audit_file),
+            })
+
+            card_updated = threading.Event()
+            updates: list[str] = []
+
+            class FakeTG:
+                def send_approval_card(self, chat_id, pending):
+                    def trigger():
+                        time.sleep(0.02)
+                        state._handle_callback(
+                            {"id": "cb_up", "from": {"id": 777}, "data": f"approve_auto:{pending.request_id}"}
+                        )
+                    threading.Thread(target=trigger, daemon=True).start()
+                    return 612
+
+                def update_card(self, chat_id, mid, suffix, header):
+                    updates.append(suffix)
+                    card_updated.set()
+
+                def answer_callback(self, cid, text):
+                    pass
+
+                def send_message(self, *args, **kwargs):
+                    return 613
+
+            state.tg = FakeTG()
+            pending = BROKER.PendingRequest(
+                request_id="prom123456",
+                action="ping",
+                params={},
+                summary="Test promote",
+                source_host="nuc",
+                argv=["/bin/echo", "static-ping"],
+                cwd=None,
+                expires_at=time.time() + 10,
+            )
+
+            res = state.execute_request(pending, timeout_sec=5)
+            self.assertEqual(res["status"], "approved")
+            self.assertEqual(res["stdout"].strip(), "static-ping")
+            self.assertTrue(card_updated.wait(timeout=1.0))
+            self.assertIn("后续免审", updates[0])
+
+            # Merged policy promotes auto_approve + notify while preserving static argv
+            merged = BROKER.load_merged_policy(base_file, local_file)
+            self.assertIs(merged["ping"]["auto_approve"], True)
+            self.assertIs(merged["ping"]["notify"], True)
+            self.assertEqual(merged["ping"]["argv"], ["/bin/echo", "static-ping"])
+
+            # Revoking the override via reply message_id restores static non-auto behavior
+            removed = BROKER.delete_local_action(local_file, reply_message_id=612)
+            self.assertIsNotNone(removed)
+            restored = BROKER.load_merged_policy(base_file, local_file)
+            self.assertFalse(bool(restored["ping"].get("auto_approve", False)))
+
 
 class GitHubAppCredentialHelperTest(unittest.TestCase):
     def test_jwt_signing_token_exchange_and_cache(self):
