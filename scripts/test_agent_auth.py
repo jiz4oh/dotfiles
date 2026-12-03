@@ -120,6 +120,13 @@ class AgentBrokerSecurityTest(unittest.TestCase):
             class FakeTG:
                 def __init__(self):
                     self.verb = "approve"
+                    self.audit_msgs: list[tuple[str, bool]] = []
+                    self.audit_event = threading.Event()
+
+                def send_message(self, chat_id, text, reply_to_message_id=None, reply_markup=None, parse_mode=None, disable_notification=False):
+                    self.audit_msgs.append((text, disable_notification))
+                    self.audit_event.set()
+                    return 77
 
                 def send_propose_card(self, chat_id, req_id, host, name, spec, summary):
                     verb = self.verb
@@ -137,6 +144,12 @@ class AgentBrokerSecurityTest(unittest.TestCase):
 
             fake_tg = FakeTG()
             state.tg = fake_tg
+            res_notify = state.execute_auto_approved(p_ro, notify=True)
+            self.assertEqual(res_notify["status"], "auto_approved")
+            self.assertTrue(fake_tg.audit_event.wait(timeout=1.0))
+            self.assertEqual(len(fake_tg.audit_msgs), 1)
+            self.assertIn("免审操作审计", fake_tg.audit_msgs[0][0])
+            self.assertIs(fake_tg.audit_msgs[0][1], True)
             spec = BROKER.validate_proposed_action(
                 "echo-prod",
                 {"description": "Echo", "argv": ["/bin/echo", "{v}"], "params": {"v": "^[a-z0-9]+$"}},

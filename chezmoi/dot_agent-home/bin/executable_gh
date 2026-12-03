@@ -5,11 +5,12 @@
 #   unless executed by agent-broker itself (AGENT_BROKER_EXEC=1)
 set -euo pipefail
 
+SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
 AGENT_BIN="${AGENT_HOME:-$HOME/.agent-home}/bin"
 clean_path=""
 IFS=: read -r -a _parts <<< "${PATH:-}"
 for _p in "${_parts[@]}"; do
-  [ "$_p" = "$AGENT_BIN" ] && continue
+  [ "$_p" = "$SELF_DIR" ] || [ "$_p" = "$AGENT_BIN" ] && continue
   clean_path="${clean_path:+$clean_path:}$_p"
 done
 

@@ -429,6 +429,7 @@ class TelegramClient:
         reply_to_message_id: int | None = None,
         reply_markup: dict[str, Any] | None = None,
         parse_mode: str | None = None,
+        disable_notification: bool = False,
     ) -> int:
         payload: dict[str, Any] = {"chat_id": chat_id, "text": text}
         if reply_to_message_id is not None:
@@ -437,6 +438,8 @@ class TelegramClient:
             payload["reply_markup"] = reply_markup
         if parse_mode is not None:
             payload["parse_mode"] = parse_mode
+        if disable_notification:
+            payload["disable_notification"] = True
         resp = self.call("sendMessage", payload, timeout=15)
         return int(resp["result"]["message_id"])
 
@@ -854,7 +857,7 @@ class BrokerState:
                 sys.stderr.write(f"[agent-broker] failed to fetch GitHub App token: {exc}\n")
         return env
 
-    def execute_auto_approved(self, pending: PendingRequest) -> dict[str, Any]:
+    def execute_auto_approved(self, pending: PendingRequest, notify: bool = False) -> dict[str, Any]:
         proc = subprocess.run(
             pending.argv,
             cwd=pending.cwd,
@@ -872,10 +875,35 @@ class BrokerState:
                 "event": "request_auto_executed",
                 "request_id": pending.request_id,
                 "action": pending.action,
+                "params": pending.params,
                 "source_host": pending.source_host,
                 "returncode": proc.returncode,
+                "notified": notify,
             }
         )
+        if notify and self.tg and self.chat_id:
+            params_text = (
+                "\n".join(f"  - {k}: {v}" for k, v in pending.params.items())
+                if pending.params
+                else "  (none)"
+            )
+            cmd_preview = " ".join(shlex.quote(arg) for arg in pending.argv)
+            status_icon = "✅" if proc.returncode == 0 else "❌"
+            audit_text = (
+                f"📋 Agent 免审操作审计\n\n"
+                f"来源主机: {pending.source_host}\n"
+                f"动作: {pending.action}\n"
+                f"摘要: {pending.summary}\n"
+                f"参数:\n{params_text}\n"
+                f"命令: {cmd_preview}\n"
+                f"结果: {status_icon} exit={proc.returncode}\n"
+                f"单号: {pending.request_id[:8]}"
+            )
+            threading.Thread(
+                target=self.tg.send_message,
+                kwargs={"chat_id": self.chat_id, "text": audit_text, "disable_notification": True},
+                daemon=True,
+            ).start()
         return {
             "request_id": pending.request_id,
             "status": "auto_approved",
@@ -1093,6 +1121,7 @@ def make_handler(state: BrokerState) -> type[BaseHTTPRequestHandler]:
                             "description": spec.get("description", ""),
                             "params": list(spec.get("params", {}).keys()),
                             "auto_approve": bool(spec.get("auto_approve", False)),
+                            "notify": bool(spec.get("notify", False)),
                         }
                         for name, spec in actions.items()
                     }
@@ -1173,7 +1202,9 @@ def make_handler(state: BrokerState) -> type[BaseHTTPRequestHandler]:
 
             try:
                 if bool(action_spec.get("auto_approve", False)):
-                    result = state.execute_auto_approved(pending)
+                    result = state.execute_auto_approved(
+                        pending, notify=bool(action_spec.get("notify", False))
+                    )
                     self._send_json(200, result)
                     return
                 result = state.execute_request(pending, timeout_sec)
