@@ -2,11 +2,12 @@
 # Agent scp shim: blocks direct SCP in agent sessions and guides to agent-approve.
 set -euo pipefail
 
+SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
 AGENT_BIN="${AGENT_HOME:-$HOME/.agent-home}/bin"
 clean_path=""
 IFS=: read -r -a _parts <<< "${PATH:-}"
 for _p in "${_parts[@]}"; do
-  [ "$_p" = "$AGENT_BIN" ] && continue
+  [ "$_p" = "$SELF_DIR" ] || [ "$_p" = "$AGENT_BIN" ] && continue
   clean_path="${clean_path:+$clean_path:}$_p"
 done
 
