@@ -96,6 +96,30 @@
         "stage_dir": "^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+){0,3}$"
       },
       "argv": ["wrangler", "deploy", "--config", "/var/lib/agent-broker-stage/{stage_dir}/wrangler.toml"]
+    },
+    "cf-domain-search": {
+      "description": "只读搜索可注册的 Cloudflare 域名候选（免 TG 审批）",
+      "auto_approve": true,
+      "params": {
+        "query": "^[A-Za-z0-9.-]{1,64}$"
+      },
+      "argv": ["cf-dns", "domain-search", "{query}"]
+    },
+    "cf-domain-check": {
+      "description": "只读查询指定域名的实时可用性与注册价格（免 TG 审批）",
+      "auto_approve": true,
+      "params": {
+        "domain": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z]{2,24})+$"
+      },
+      "argv": ["cf-dns", "domain-check", "{domain}"]
+    },
+    "cf-domain-register": {
+      "description": "购买并注册指定域名（强制 TG 审批，自动拦截 premium 与超价域名）",
+      "params": {
+        "domain": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z]{2,24})+$",
+        "auto_renew": "^(true|false)$"
+      },
+      "argv": ["cf-dns", "domain-register", "{domain}", "--auto-renew={auto_renew}"]
     }
   }
 }

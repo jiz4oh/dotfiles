@@ -145,9 +145,107 @@ def cmd_delete(zone: str, record_id: str) -> int:
     return 0
 
 
+def _require_account_id() -> str:
+    aid = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
+    if not aid:
+        raise RuntimeError("CLOUDFLARE_ACCOUNT_ID is not set")
+    return aid
+
+
+def _extract_registration_price(info: dict[str, Any]) -> float | None:
+    def _to_float(val: Any) -> float | None:
+        if isinstance(val, (int, float)):
+            return float(val)
+        if isinstance(val, str):
+            try:
+                return float(val.strip())
+            except ValueError:
+                return None
+        return None
+
+    pricing = info.get("pricing")
+    if isinstance(pricing, dict):
+        for k in ("registration_cost", "registration", "register", "price", "registration_price"):
+            parsed = _to_float(pricing.get(k))
+            if parsed is not None:
+                return parsed
+            v = pricing.get(k)
+            if isinstance(v, dict):
+                for sk in ("amount", "price", "usd"):
+                    parsed = _to_float(v.get(sk))
+                    if parsed is not None:
+                        return parsed
+    for k in ("registration_cost", "price", "registration_price"):
+        parsed = _to_float(info.get(k))
+        if parsed is not None:
+            return parsed
+    return None
+
+
+def cmd_domain_search(query: str) -> int:
+    aid = _require_account_id()
+    q = urllib.parse.urlencode({"q": query.strip()})
+    data = cf_api("GET", f"/accounts/{aid}/registrar/domain-search?{q}")
+    print(json.dumps(data.get("result"), indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_domain_check(domain: str) -> int:
+    aid = _require_account_id()
+    data = cf_api("POST", f"/accounts/{aid}/registrar/domain-check", {"domains": [domain.strip().lower()]})
+    print(json.dumps(data.get("result"), indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_domain_register(args: list[str]) -> int:
+    if not args:
+        raise SystemExit("Usage: cf-dns domain-register <domain> [--auto-renew=true|false]")
+    domain = args[0].strip().lower()
+    auto_renew = True
+    for opt in args[1:]:
+        if opt.startswith("--auto-renew="):
+            auto_renew = opt.split("=", 1)[1].lower() == "true"
+        else:
+            raise ValueError(f"Unknown option: {opt}")
+
+    max_price = float(os.environ.get("CF_MAX_DOMAIN_PRICE_USD", "15") or "15")
+    aid = _require_account_id()
+
+    # Safety pre-check: must be registrable, non-premium, and <= CF_MAX_DOMAIN_PRICE_USD
+    raw_check = cf_api("POST", f"/accounts/{aid}/registrar/domain-check", {"domains": [domain]}).get("result") or {}
+    if isinstance(raw_check, dict) and isinstance(raw_check.get("domains"), list):
+        items = raw_check["domains"]
+        check = items[0] if items else {}
+    elif isinstance(raw_check, list):
+        check = raw_check[0] if raw_check else {}
+    else:
+        check = raw_check if isinstance(raw_check, dict) else {}
+
+    if not check.get("registrable"):
+        raise RuntimeError(f"Domain '{domain}' is not registrable: {json.dumps(check, ensure_ascii=False)}")
+    tier = str(check.get("tier", "")).lower()
+    if tier == "premium" or str(check.get("reason", "")).lower() == "domain_premium":
+        raise RuntimeError(f"Refusing to register premium domain '{domain}' automatically")
+    price = _extract_registration_price(check)
+    if price is None:
+        raise RuntimeError(f"Could not determine registration price for '{domain}'; refusing blind purchase")
+    if price > max_price:
+        raise RuntimeError(
+            f"Domain '{domain}' price ${price:.2f} exceeds CF_MAX_DOMAIN_PRICE_USD (${max_price:.2f})"
+        )
+
+    resp = cf_api(
+        "POST",
+        f"/accounts/{aid}/registrar/registrations",
+        {"domain_name": domain, "years": 1, "auto_renew": auto_renew},
+    )
+    print(json.dumps({"registered": True, "checked_price_usd": price, "result": resp.get("result")}, indent=2, ensure_ascii=False))
+    return 0
+
+
 def main(argv: list[str]) -> int:
     if not argv:
-        sys.stderr.write("Usage: cf-dns <zones|list|upsert|delete> ...\n")
+        sys.stderr.write("Usage: cf-dns <zones|list|upsert|delete|domain-search|domain-check|domain-register> ...\n")
         return 2
     sub = argv[0]
     if sub == "zones":
@@ -158,6 +256,12 @@ def main(argv: list[str]) -> int:
         return cmd_upsert(argv[1:])
     if sub == "delete" and len(argv) == 3:
         return cmd_delete(argv[1], argv[2])
+    if sub == "domain-search" and len(argv) == 2:
+        return cmd_domain_search(argv[1])
+    if sub == "domain-check" and len(argv) == 2:
+        return cmd_domain_check(argv[1])
+    if sub == "domain-register":
+        return cmd_domain_register(argv[1:])
     sys.stderr.write(f"Invalid arguments for cf-dns {sub}\n")
     return 2
 
