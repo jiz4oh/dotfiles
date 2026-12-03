@@ -19,7 +19,11 @@ fi
 AGENT_HOME="${AGENT_HOME:-$HOME/.agent-home}"
 
 unset SSH_AUTH_SOCK
-export GIT_SSH_COMMAND="ssh -F /dev/null -o IdentityAgent=none"
+if [ -x "$AGENT_HOME/git-ssh.local" ]; then
+  export GIT_SSH_COMMAND="$AGENT_HOME/git-ssh.local"
+else
+  export GIT_SSH_COMMAND="ssh -F /dev/null -o IdentityAgent=none"
+fi
 export GIT_CONFIG_GLOBAL="$AGENT_HOME/gitconfig"
 export GH_CONFIG_DIR="$AGENT_HOME/gh"
 export AGENT_AUTH_ACTIVE=1
