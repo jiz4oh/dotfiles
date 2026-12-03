@@ -9,9 +9,11 @@
       "argv": ["/bin/echo", "broker-ok:{note}"]
     },
     "gh-merge-pr": {
-      "description": "使用 Broker 侧高权限 gh 合并指定 PR（示例，按需调整）",
+      "description": "合并个人仓库 PR（免审批 + TG 静音审计通知，仅限 jiz4oh/*）",
+      "auto_approve": true,
+      "notify": true,
       "params": {
-        "repo": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+        "repo": "^jiz4oh/[A-Za-z0-9_.-]+$",
         "pr": "^[0-9]+$"
       },
       "argv": ["gh", "pr", "merge", "{pr}", "--repo", "{repo}", "--squash", "--delete-branch"]
@@ -157,7 +159,9 @@
       "argv": ["gsc-cli", "sitemaps", "{site_url}"]
     },
     "gsc-sitemap-submit": {
-      "description": "向 GSC 提交或刷新 Sitemap（需 TG 审批）",
+      "description": "向 GSC 提交或刷新 Sitemap（免审批 + TG 静音审计通知）",
+      "auto_approve": true,
+      "notify": true,
       "params": {
         "site_url": "^(sc-domain:[a-z0-9.-]+|https?://[A-Za-z0-9._:/-]+)$",
         "feedpath": "^https?://[A-Za-z0-9._:/?&=+%#-]{1,512}$"
@@ -181,7 +185,9 @@
       "argv": ["gsc-cli", "verify-token", "{domain}"]
     },
     "gsc-verify-and-add": {
-      "description": "通过 DNS TXT 自动验证新域名所有权并添加到 GSC（需 TG 审批）",
+      "description": "通过 DNS TXT 自动验证新域名所有权并添加到 GSC（免审批 + TG 静音审计通知）",
+      "auto_approve": true,
+      "notify": true,
       "params": {
         "domain": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z]{2,24})+$"
       },
