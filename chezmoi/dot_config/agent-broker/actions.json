@@ -120,6 +120,72 @@
         "auto_renew": "^(true|false)$"
       },
       "argv": ["cf-dns", "domain-register", "{domain}", "--auto-renew={auto_renew}"]
+    },
+    "gsc-sites": {
+      "description": "只读列出 Google Search Console 已授权站点（免 TG 审批）",
+      "auto_approve": true,
+      "params": {},
+      "argv": ["gsc-cli", "sites"]
+    },
+    "gsc-analytics": {
+      "description": "只读查询 GSC 搜索流量与关键词表现（免 TG 审批）",
+      "auto_approve": true,
+      "params": {
+        "site_url": "^(sc-domain:[a-z0-9.-]+|https?://[A-Za-z0-9._:/-]+)$",
+        "start_date": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+        "end_date": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+        "dimensions": "^(query|page|country|device|date)(,(query|page|country|device|date))*$",
+        "limit": "^[1-9][0-9]{0,3}$"
+      },
+      "argv": ["gsc-cli", "analytics", "{site_url}", "{start_date}", "{end_date}", "--dimensions={dimensions}", "--limit={limit}"]
+    },
+    "gsc-inspect": {
+      "description": "只读检查指定 URL 在 Google 中的索引状态（免 TG 审批）",
+      "auto_approve": true,
+      "params": {
+        "site_url": "^(sc-domain:[a-z0-9.-]+|https?://[A-Za-z0-9._:/-]+)$",
+        "url": "^https?://[A-Za-z0-9._:/?&=+%#-]{1,512}$"
+      },
+      "argv": ["gsc-cli", "inspect", "{site_url}", "{url}"]
+    },
+    "gsc-sitemaps-list": {
+      "description": "只读查询指定站点的 Sitemap 列表与抓取状态（免 TG 审批）",
+      "auto_approve": true,
+      "params": {
+        "site_url": "^(sc-domain:[a-z0-9.-]+|https?://[A-Za-z0-9._:/-]+)$"
+      },
+      "argv": ["gsc-cli", "sitemaps", "{site_url}"]
+    },
+    "gsc-sitemap-submit": {
+      "description": "向 GSC 提交或刷新 Sitemap（需 TG 审批）",
+      "params": {
+        "site_url": "^(sc-domain:[a-z0-9.-]+|https?://[A-Za-z0-9._:/-]+)$",
+        "feedpath": "^https?://[A-Za-z0-9._:/?&=+%#-]{1,512}$"
+      },
+      "argv": ["gsc-cli", "sitemap-submit", "{site_url}", "{feedpath}"]
+    },
+    "gsc-sitemap-delete": {
+      "description": "从 GSC 删除指定 Sitemap（需 TG 审批）",
+      "params": {
+        "site_url": "^(sc-domain:[a-z0-9.-]+|https?://[A-Za-z0-9._:/-]+)$",
+        "feedpath": "^https?://[A-Za-z0-9._:/?&=+%#-]{1,512}$"
+      },
+      "argv": ["gsc-cli", "sitemap-delete", "{site_url}", "{feedpath}"]
+    },
+    "gsc-verify-token": {
+      "description": "只读获取新域名的 Google DNS TXT 验证 Token（免 TG 审批）",
+      "auto_approve": true,
+      "params": {
+        "domain": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z]{2,24})+$"
+      },
+      "argv": ["gsc-cli", "verify-token", "{domain}"]
+    },
+    "gsc-verify-and-add": {
+      "description": "通过 DNS TXT 自动验证新域名所有权并添加到 GSC（需 TG 审批）",
+      "params": {
+        "domain": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z]{2,24})+$"
+      },
+      "argv": ["gsc-cli", "verify-and-add", "{domain}"]
     }
   }
 }
