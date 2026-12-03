@@ -811,7 +811,7 @@ class BrokerState:
     def _action_env(self) -> dict[str, str]:
         env = os.environ.copy()
         env["AGENT_BROKER_EXEC"] = "1"
-        for key in ("GH_TOKEN", "GITHUB_TOKEN"):
+        for key in ("GH_TOKEN", "GITHUB_TOKEN", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"):
             if self.cfg.get(key):
                 env[key] = self.cfg[key]
         agent_home = Path.home() / ".agent-home"

@@ -525,16 +525,21 @@ class CommandShimsTest(unittest.TestCase):
     def test_shims_block_high_risk_and_bypass_for_broker(self):
         with tempfile.TemporaryDirectory() as td:
             shim_dir = Path(td) / "bin"
+            fake_real = Path(td) / "real-bin"
             shim_dir.mkdir()
-            for name in ("git", "ssh", "scp", "sudo", "gh"):
+            fake_real.mkdir()
+            for name in ("git", "ssh", "scp", "sudo", "gh", "wrangler"):
                 src = AGENT_BIN_DIR / f"executable_{name}"
                 dst = shim_dir / name
                 dst.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
                 dst.chmod(0o755)
+            fake_w = fake_real / "wrangler"
+            fake_w.write_text("#!/bin/sh\necho fake-wrangler \"$@\"\n", encoding="utf-8")
+            fake_w.chmod(0o755)
 
             env = os.environ.copy()
             env["AGENT_HOME"] = td
-            env["PATH"] = f"{shim_dir}:{env['PATH']}"
+            env["PATH"] = f"{shim_dir}:{fake_real}:{env['PATH']}"
             env.pop("AGENT_BROKER_EXEC", None)
 
             for cmd in (
@@ -545,21 +550,38 @@ class CommandShimsTest(unittest.TestCase):
                 ["git", "push", "--force", "origin", "fix/demo"],
                 ["git", "push", "--tags", "origin"],
                 ["gh", "pr", "merge", "1"],
+                ["wrangler", "deploy"],
+                ["wrangler", "pages", "deploy", "dist"],
+                ["wrangler", "login"],
+                ["wrangler", "d1", "migrations", "apply", "db"],
             ):
                 with self.subTest(cmd=cmd):
                     p = subprocess.run(cmd, env=env, capture_output=True, text=True)
                     self.assertEqual(p.returncode, 126)
                     self.assertIn("[agent-auth]", p.stderr)
 
-            # Normal git passes through
+            # Normal git & local wrangler pass through
             p_ok = subprocess.run(["git", "--version"], env=env, capture_output=True, text=True, check=True)
             self.assertIn("git version", p_ok.stdout)
+            p_w_ok = subprocess.run(["wrangler", "--version"], env=env, capture_output=True, text=True, check=True)
+            self.assertIn("fake-wrangler --version", p_w_ok.stdout)
 
             # Broker bypass passes through
             benv = env.copy()
             benv["AGENT_BROKER_EXEC"] = "1"
             p_ssh = subprocess.run(["ssh", "-V"], env=benv, capture_output=True, text=True, check=True)
             self.assertIn("OpenSSH", p_ssh.stderr + p_ssh.stdout)
+            p_w_bypass = subprocess.run(["wrangler", "deploy"], env=benv, capture_output=True, text=True, check=True)
+            self.assertIn("fake-wrangler deploy", p_w_bypass.stdout)
+
+            # Broker _action_env forwards Cloudflare credentials
+            st = BROKER.BrokerState({
+                "CLOUDFLARE_API_TOKEN": "cf_test_tok",
+                "CLOUDFLARE_ACCOUNT_ID": "cf_test_acc",
+            })
+            aenv = st._action_env()
+            self.assertEqual(aenv["CLOUDFLARE_API_TOKEN"], "cf_test_tok")
+            self.assertEqual(aenv["CLOUDFLARE_ACCOUNT_ID"], "cf_test_acc")
 
 
 if __name__ == "__main__":

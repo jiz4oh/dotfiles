@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Transparent wrangler wrapper for isolated agent sessions.
+# Blocks Cloudflare mutations and interactive login unless executed by agent-broker (AGENT_BROKER_EXEC=1).
+set -euo pipefail
+
+AGENT_BIN="${AGENT_HOME:-$HOME/.agent-home}/bin"
+clean_path=""
+IFS=: read -r -a _parts <<< "${PATH:-}"
+for _p in "${_parts[@]}"; do
+  [ "$_p" = "$AGENT_BIN" ] && continue
+  clean_path="${clean_path:+$clean_path:}$_p"
+done
+
+real_wrangler="$(PATH="$clean_path" command -v wrangler || true)"
+if [ -z "$real_wrangler" ]; then
+  echo "agent-home/bin/wrangler: real wrangler binary not found in PATH" >&2
+  exit 127
+fi
+
+block() {
+  cat >&2 <<EOF
+[agent-auth] Blocked Cloudflare command in agent session: wrangler $*
+- Agent sessions hold no Cloudflare credentials.
+- Stage build output under /var/lib/agent-broker-stage/<project> and use \`~/bin/agent-approve request\` (e.g. cf-pages-deploy, cf-worker-deploy, cf-dns-upsert) for Telegram approval.
+EOF
+  exit 126
+}
+
+if [ "${AGENT_BROKER_EXEC:-}" != "1" ]; then
+  cmd1="${1:-}"
+  cmd2="${2:-}"
+  cmd3="${3:-}"
+  case "$cmd1" in
+    deploy|publish|delete|rollback|secret|login|logout|triggers)
+      block "$@"
+      ;;
+    pages)
+      case "$cmd2 $cmd3" in
+        "deploy"*|"project create"|"project delete"|"secret"*)
+          block "$@"
+          ;;
+      esac
+      ;;
+    d1)
+      case "$cmd2 $cmd3" in
+        "create"*|"delete"*|"execute"*|"migrations apply"*)
+          block "$@"
+          ;;
+      esac
+      ;;
+    kv|r2|queues)
+      case "$cmd2 $cmd3" in
+        *"create"*|*"delete"*|*"put"*|*"bulk"*)
+          block "$@"
+          ;;
+      esac
+      ;;
+  esac
+fi
+
+exec "$real_wrangler" "$@"

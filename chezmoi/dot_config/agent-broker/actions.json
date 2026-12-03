@@ -40,6 +40,62 @@
         "lines": "^[1-9][0-9]{0,2}$"
       },
       "argv": ["ssh", "omarchy", "journalctl", "-u", "{service}", "-n", "{lines}", "--no-pager"]
+    },
+    "cf-whoami": {
+      "description": "只读查询 Cloudflare Broker 当前授权身份与 Account（免 TG 审批）",
+      "auto_approve": true,
+      "params": {},
+      "argv": ["wrangler", "whoami"]
+    },
+    "cf-dns-zones": {
+      "description": "只读列出 Cloudflare 有权限的域名 Zone（免 TG 审批）",
+      "auto_approve": true,
+      "params": {},
+      "argv": ["cf-dns", "zones"]
+    },
+    "cf-dns-list": {
+      "description": "只读列出指定 Cloudflare Zone 的 DNS 记录（免 TG 审批）",
+      "auto_approve": true,
+      "params": {
+        "zone": "^[A-Za-z0-9.-]{1,128}$"
+      },
+      "argv": ["cf-dns", "list", "{zone}"]
+    },
+    "cf-dns-upsert": {
+      "description": "新建或更新指定 Cloudflare DNS 记录（需 TG 审批）",
+      "params": {
+        "zone": "^[A-Za-z0-9.-]{1,128}$",
+        "type": "^(A|AAAA|CNAME|TXT|MX|SRV|CAA)$",
+        "name": "^[A-Za-z0-9._*-]{1,253}$",
+        "content": "^[A-Za-z0-9._:/@ =+,;-]{1,512}$",
+        "proxied": "^(true|false)$",
+        "ttl": "^(1|[6-9][0-9]|[1-9][0-9]{2,4})$"
+      },
+      "argv": ["cf-dns", "upsert", "{zone}", "{type}", "{name}", "{content}", "--proxied={proxied}", "--ttl={ttl}"]
+    },
+    "cf-dns-delete": {
+      "description": "删除指定 Cloudflare DNS 记录（需 TG 审批）",
+      "params": {
+        "zone": "^[A-Za-z0-9.-]{1,128}$",
+        "record_id": "^[0-9a-f]{32}$"
+      },
+      "argv": ["cf-dns", "delete", "{zone}", "{record_id}"]
+    },
+    "cf-pages-deploy": {
+      "description": "从 /var/lib/agent-broker-stage 部署 Cloudflare Pages 项目（需 TG 审批）",
+      "params": {
+        "stage_dir": "^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+){0,3}$",
+        "project": "^[a-z0-9][a-z0-9-]{0,62}$",
+        "branch": "^[A-Za-z0-9._/-]{1,64}$"
+      },
+      "argv": ["wrangler", "pages", "deploy", "/var/lib/agent-broker-stage/{stage_dir}", "--project-name", "{project}", "--branch", "{branch}"]
+    },
+    "cf-worker-deploy": {
+      "description": "从 /var/lib/agent-broker-stage 部署 Cloudflare Worker（需 TG 审批）",
+      "params": {
+        "stage_dir": "^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+){0,3}$"
+      },
+      "argv": ["wrangler", "deploy", "--config", "/var/lib/agent-broker-stage/{stage_dir}/wrangler.toml"]
     }
   }
 }
