@@ -534,6 +534,68 @@ class AgentBrokerSecurityTest(unittest.TestCase):
             restored = BROKER.load_merged_policy(base_file, local_file)
             self.assertFalse(bool(restored["ping"].get("auto_approve", False)))
 
+    def test_oneshot_exec_validation_and_no_persistence(self):
+        for bad in (
+            {"argv": ["bash", "-c", "id"]},
+            {"argv": ["/usr/bin/python3", "-c", "print(1)"]},
+            {"argv": ["ssh", "-o", "ProxyCommand=nc 1.2.3.4 80", "omarchy", "ls"]},
+            {"argv": []},
+        ):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    BROKER.validate_oneshot_exec(bad)
+
+        argv, cwd = BROKER.validate_oneshot_exec({"argv": ["/bin/echo", "once-ok"]})
+        self.assertEqual(argv, ["/bin/echo", "once-ok"])
+        self.assertIsNone(cwd)
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            local_file = td_path / "actions.local.json"
+            audit_file = td_path / "audit.jsonl"
+            state = BROKER.BrokerState({
+                "TG_BOT_TOKEN": "dummy",
+                "TG_ALLOWED_USER_ID": "777",
+                "BROKER_LOCAL_POLICY_FILE": str(local_file),
+                "BROKER_AUDIT_LOG": str(audit_file),
+            })
+
+            class FakeTG:
+                def send_approval_card(self, chat_id, pending):
+                    self.card = BROKER.format_approval_card(pending)
+                    def trigger():
+                        time.sleep(0.02)
+                        state._handle_callback(
+                            {"id": "cb_once", "from": {"id": 777}, "data": f"approve_auto:{pending.request_id}"}
+                        )
+                    threading.Thread(target=trigger, daemon=True).start()
+                    return 701
+
+                def update_card(self, chat_id, mid, suffix, header):
+                    pass
+
+                def answer_callback(self, cid, text):
+                    pass
+
+            ftg = FakeTG()
+            state.tg = ftg
+            pending = BROKER.PendingRequest(
+                request_id="once123456",
+                action="oneshot-exec",
+                params={},
+                summary="One-shot echo",
+                source_host="nuc",
+                argv=argv,
+                cwd=None,
+                expires_at=time.time() + 10,
+                oneshot=True,
+            )
+            res = state.execute_request(pending, timeout_sec=5)
+            self.assertEqual(res["status"], "approved")
+            self.assertEqual(res["stdout"].strip(), "once-ok")
+            self.assertIn("一次性命令审批", ftg.card)
+            self.assertFalse(local_file.exists())
+
 
 class GitHubAppCredentialHelperTest(unittest.TestCase):
     def test_jwt_signing_token_exchange_and_cache(self):
