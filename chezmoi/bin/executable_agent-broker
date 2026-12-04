@@ -242,6 +242,29 @@ def validate_proposed_action(
     return cleaned
 
 
+def validate_oneshot_exec(body: dict[str, Any]) -> tuple[list[str], str | None]:
+    argv = body.get("argv")
+    if not isinstance(argv, list) or not argv or not all(isinstance(x, str) and x for x in argv):
+        raise ValueError("One-shot exec 'argv' must be a non-empty list of non-empty strings")
+
+    exe = Path(argv[0]).name.lower()
+    if exe in FORBIDDEN_EXECUTABLES:
+        raise ValueError(f"Executable '{exe}' is forbidden in one-shot exec")
+
+    for tok in argv[1:]:
+        low = tok.lower()
+        if low in FORBIDDEN_ARGV_TOKENS:
+            raise ValueError(f"Flag '{tok}' is forbidden in one-shot exec")
+        for sub in FORBIDDEN_ARGV_SUBSTRINGS:
+            if sub in low:
+                raise ValueError(f"SSH option '{tok}' is forbidden in one-shot exec")
+
+    cwd = body.get("cwd")
+    if cwd is not None:
+        cwd = os.path.expanduser(os.path.expandvars(str(cwd).strip())) or None
+    return list(argv), cwd
+
+
 def write_local_actions(local_path: Path, actions: dict[str, dict[str, Any]]) -> None:
     local_path.parent.mkdir(parents=True, exist_ok=True)
     os.chmod(local_path.parent, 0o700)
@@ -357,17 +380,26 @@ class PendingRequest:
     cwd: str | None
     expires_at: float
     message_id: int | None = None
-    decision: str | None = None  # approved | rejected | expired
+    decision: str | None = None  # approved | approved_auto | rejected | expired
+    oneshot: bool = False
     event: threading.Event = field(default_factory=threading.Event)
 
 
 def format_approval_card(pending: PendingRequest) -> str:
+    cmd_preview = " ".join(shlex.quote(arg) for arg in pending.argv)
+    if pending.oneshot:
+        return (
+            f"⚡ Agent 一次性命令审批（不保存白名单）\n\n"
+            f"来源主机: {pending.source_host}\n"
+            f"摘要: {pending.summary}\n"
+            f"命令: {cmd_preview}\n"
+            f"单号: {pending.request_id[:8]}"
+        )
     params_text = (
         "\n".join(f"  - {k}: {v}" for k, v in pending.params.items())
         if pending.params
         else "  (none)"
     )
-    cmd_preview = " ".join(shlex.quote(arg) for arg in pending.argv)
     return (
         f"🔐 Agent 高危操作审批\n\n"
         f"来源主机: {pending.source_host}\n"
@@ -455,21 +487,18 @@ class TelegramClient:
 
     def send_approval_card(self, chat_id: str, pending: PendingRequest) -> int:
         text = format_approval_card(pending)
-        return self.send_message(
-            chat_id,
-            text,
-            reply_markup={
-                "inline_keyboard": [
-                    [
-                        {"text": "✅ Approve", "callback_data": f"approve:{pending.request_id}"},
-                        {"text": "❌ Reject", "callback_data": f"reject:{pending.request_id}"},
-                    ],
-                    [
-                        {"text": "⚡ 批准并后续免审", "callback_data": f"approve_auto:{pending.request_id}"},
-                    ],
-                ]
-            },
-        )
+        approve_text = "✅ Approve Once" if pending.oneshot else "✅ Approve"
+        keyboard = [
+            [
+                {"text": approve_text, "callback_data": f"approve:{pending.request_id}"},
+                {"text": "❌ Reject", "callback_data": f"reject:{pending.request_id}"},
+            ]
+        ]
+        if not pending.oneshot:
+            keyboard.append(
+                [{"text": "⚡ 批准并后续免审", "callback_data": f"approve_auto:{pending.request_id}"}]
+            )
+        return self.send_message(chat_id, text, reply_markup={"inline_keyboard": keyboard})
 
     def send_propose_card(
         self, chat_id: str, request_id: str, source_host: str, name: str, spec: dict[str, Any], summary: str
@@ -1050,7 +1079,7 @@ class BrokerState:
                 )
                 return {"request_id": pending.request_id, "status": decision, "returncode": None}
 
-            promoted = decision == "approved_auto"
+            promoted = decision == "approved_auto" and not pending.oneshot
             if promoted:
                 with self.lock:
                     local_actions = load_policy(self.local_policy_path)
@@ -1188,7 +1217,7 @@ def make_handler(state: BrokerState) -> type[BaseHTTPRequestHandler]:
             self._send_json(404, {"error": "not_found"})
 
         def do_POST(self) -> None:
-            if self.path not in ("/v1/request", "/v1/propose"):
+            if self.path not in ("/v1/request", "/v1/propose", "/v1/exec"):
                 self._send_json(404, {"error": "not_found"})
                 return
             if not self._check_auth():
@@ -1205,6 +1234,32 @@ def make_handler(state: BrokerState) -> type[BaseHTTPRequestHandler]:
             source_host = str(body.get("source_host", "")).strip() or socket.gethostname()
             timeout_sec = int(body.get("timeout", state.default_timeout))
             timeout_sec = max(10, min(timeout_sec, 600))
+
+            if self.path == "/v1/exec":
+                summary = str(body.get("summary", "")).strip() or "One-shot command"
+                try:
+                    argv, cwd = validate_oneshot_exec(body)
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+                pending = PendingRequest(
+                    request_id=uuid.uuid4().hex,
+                    action="oneshot-exec",
+                    params={},
+                    summary=summary,
+                    source_host=source_host,
+                    argv=argv,
+                    cwd=cwd,
+                    expires_at=time.time() + timeout_sec,
+                    oneshot=True,
+                )
+                try:
+                    result = state.execute_request(pending, timeout_sec)
+                    code = 200 if result["status"] == "approved" else 403
+                    self._send_json(code, result)
+                except Exception as exc:
+                    self._send_json(500, {"error": str(exc)})
+                return
 
             if self.path == "/v1/propose":
                 name = str(body.get("action", "")).strip()
