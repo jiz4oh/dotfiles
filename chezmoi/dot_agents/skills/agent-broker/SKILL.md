@@ -36,22 +36,30 @@ description: 当遇到权限不足、缺少 SSH/部署密钥、准备把高危�
    ```
    - `--summary` 必须写清环境、仓库/服务和版本号，方便用户在手机 Telegram 一眼判断。
 
-3. **属于常用部署/运维命令但白名单缺失 → 申请注册**：
+3. **一次性/临时命令（白名单缺失且不需要反复执行）→ 直接走单次审批 `exec`（不要污染白名单）**：
+   ```bash
+   ~/bin/agent-approve exec \
+     --summary "<简短明确的中文变更/排查摘要>" \
+     -- ssh omarchy docker ps -a
+   ```
+   - 用户在 TG 点一次 `✅ Approve Once` 即直接执行，**不写入 `actions.local.json`**；同样禁止本地 shell/解释器（`bash`/`sh`/`python*`/`node` 等）与 `ProxyCommand`。
+
+4. **高频复用的部署/运维命令但白名单缺失 → 申请注册 `propose`**：
    ```bash
    ~/bin/agent-approve propose <action-name> \
      --description "<动作用途>" \
      --summary "<为什么需要加入常用白名单>" \
      --param-regex ref='^[A-Za-z0-9._/-]{1,64}$' \
-     -- ssh -o BatchMode=yes deploy@prod-host /opt/app/deploy.sh '{ref}'
+     -- ssh omarchy /opt/app/deploy.sh '{ref}'
    ```
-   - 用户批准后 Broker 写入 `actions.local.json`（不被 `chezmoi apply` 覆盖），随后调用 `agent-approve request <action-name>` 执行。
+   - 用户批准后 Broker 写入 `actions.local.json`（不被 `chezmoi apply` 覆盖；用户在 TG 审批卡片上可自行选择每次确认或长期免审），随后调用 `agent-approve request <action-name>` 执行。
 
-## 3. 注册新动作的硬性约束（Broker 端强制校验）
+## 3. 注册与单次执行的硬性约束（Broker 端强制校验）
 
 - **禁止壳解释器**：`argv[0]` 不能是 `sh`、`bash`、`zsh`、`python*`、`node`、`ruby`、`perl`、`sudo`、`env`、`xargs`；禁止 `-c`、`-e`、`--eval` 及 SSH `ProxyCommand`/`LocalCommand`。
-- **SSH 必须固定远端脚本/命令**：允许 `ssh deploy@host /opt/app/deploy.sh {ref}`，**禁止** `ssh deploy@host {cmd}`。
-- **参数正则必须收紧**：必须带 `^...$` 锚点，禁止 `.*`、`.+`、`;`、`|`、`&`、`` ` ``。
-- **权限最小化**：`propose` 注册的动作强制 `auto_approve: false`；仅人工直接编辑策略文件才可开启只读 `auto_approve: true`。
+- **SSH 注册模板必须固定远端脚本/命令**：`propose` 允许 `ssh omarchy /opt/app/deploy.sh {ref}`，**禁止** `ssh omarchy {cmd}`。
+- **参数正则必须收紧**：`propose` 参数必须带 `^...$` 锚点，禁止 `.*`、`.+`、`;`、`|`、`&`、`` ` ``。
+- **权限最小化**：Agent 无法自行申请 `auto_approve: true`，是否免审完全由用户在 TG 按钮上决定。
 
 ## 4. 拒绝与超时处理（严禁绕过）
 
