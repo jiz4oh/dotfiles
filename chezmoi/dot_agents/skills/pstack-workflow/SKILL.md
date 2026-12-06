@@ -35,6 +35,7 @@ Use existing local agent roles:
 
 Use models configured by the harness.
 Do not use upstream hardcoded model identifiers.
+In T3 Code, resolve role targets with `role-payload <role>` (pass `--provider codex|antigravity` for cross-provider roles) and use `delegate_task` with `isolation:"worktree"` for isolated runs.
 
 ## Execution
 
@@ -48,6 +49,7 @@ Do not use upstream hardcoded model identifiers.
   beyond the user's authorization.
 - Use the existing handoff workflow
   for session continuation.
+- In T3 Code eval/ablation audits (`no-prose`, `poteto-mode`, `arena`), verify file reads and leaks with `t3_thread_read(threadId, view:"activity")` instead of scanning local `agent-transcripts/`.
 
 Do not invoke an unavailable agent or tool.
 Adapt the workflow to the current harness.
