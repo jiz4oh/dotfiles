@@ -9,7 +9,7 @@ roles:
   explore:
     description: Performs read-only codebase exploration and technical research.
     model: magpie/auto/deepseek-v4.1-flash
-    effort: ""
+    effort: low
     t3_role: research
     readonly: true
     opencode:

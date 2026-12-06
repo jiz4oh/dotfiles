@@ -9,13 +9,14 @@ ROLES_DIR="${ROLES_DIR:-$HOME/.agents/roles}"
 usage() {
   cat <<'USAGE'
 Usage:
-  role-payload <role> [--provider opencode|codex]          delegate_task arguments + task preamble
-  role-payload <role> --model [--provider opencode|codex]  print the target model slug only
-  role-payload --list                                      list available roles
+  role-payload <role> [--provider opencode|codex|antigravity]          delegate_task arguments + task preamble
+  role-payload <role> --model [--provider opencode|codex|antigravity]  print the target model slug only
+  role-payload --list                                                  list available roles
 
-Provider mapping (checked against T3 Code 0.1.11 provider catalogs):
-  opencode (default)  model as-is,                 effort -> options.variant
-  codex               model without "magpie/",     effort -> options.reasoningEffort
+Provider mapping (checked against T3 Code provider catalogs):
+  opencode (default)  model as-is,                    effort -> options.variant
+  codex               model without "magpie/",        effort -> options.reasoningEffort
+  antigravity         model without "antigravity/",   effort -> options.thought_level
 A role without a model prints "target: omit": the child inherits the caller's
 provider, model and options.
 
@@ -43,7 +44,7 @@ case "$role" in
 esac
 shift
 
-provider=opencode
+provider=""
 print_model=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -58,12 +59,6 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
-
-case "$provider" in
-  opencode) option_id=variant ;;
-  codex) option_id=reasoningEffort ;;
-  *) die "no verified mapping for provider: $provider (use opencode or codex)" ;;
-esac
 
 file="$ROLES_DIR/$role.md"
 [[ -f "$file" ]] || die "no role file: $file"
@@ -83,9 +78,27 @@ readonly_role="$(field readonly)"
 [[ -z "$model" || "$model" == */* ]] || die "$file: model must be provider/model: $model"
 [[ -z "$effort" || -n "$model" ]] || die "$file: effort needs a model"
 
+if [[ -z "$provider" ]]; then
+  if [[ "$model" == antigravity/* ]]; then
+    provider=antigravity
+  else
+    provider=opencode
+  fi
+fi
+
+case "$provider" in
+  opencode) option_id=variant ;;
+  codex) option_id=reasoningEffort ;;
+  antigravity) option_id=thought_level ;;
+  *) die "no verified mapping for provider: $provider (use opencode, codex, or antigravity)" ;;
+esac
+
 if [[ -n "$model" && "$provider" == codex ]]; then
   [[ "$model" == magpie/* ]] || die "no verified codex slug for $model (only magpie/* maps)"
   model="${model#magpie/}"
+elif [[ -n "$model" && "$provider" == antigravity ]]; then
+  [[ "$model" == antigravity/* ]] || die "no verified antigravity slug for $model (only antigravity/* maps)"
+  model="${model#antigravity/}"
 fi
 
 if [[ "$print_model" == 1 ]]; then
