@@ -157,4 +157,12 @@
     "ast-grep=ast-grep/skills/ast-grep",
     "ast-grep-outline=ast-grep/skills/outline",
   ]
+
+[".agents/skill-sources/private-skills"]
+  type = "git-repo"
+  url = "https://github.com/jiz4oh/private-skills.git"
+  refreshPeriod = "24h"
+  clone.args = ["--filter=blob:none"]
+  pull.args = ["--ff-only"]
+  x.skills = ["*=skills"]
 {{- end }}
