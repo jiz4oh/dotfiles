@@ -13,6 +13,7 @@
 - 提交信息不加 `Co-Authored-By` 等署名。
 - Docs-as-code 优先：除 `AGENTS.md`、`README.md`、必要 ADR、对外契约原文、`SECURITY`、极薄运维入口外，默认不扩文档；抉择不得只靠叙事文档。
 - Worktree 不遗留：完成则 `remove` + 删分支；未合入先 commit 并打 `archive/<名>` tag。编排方收尾派生 worktree；须保留的在最终回复点名原因。
+- 新克隆仓库优先使用 `ghq get`（或 `t3_project_clone`），统一落盘到 `~/src/<host>/<owner>/<repo>`。
 
 ## 进程与资源
 
