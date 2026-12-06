@@ -59,4 +59,4 @@ disable-model-invocation: true
 2. 重构前 vs 重构后的实测指标对比表与删除清单。
 3. 剩余风险与后续待决策项。
 
-如需继续审计并双盲消融裁剪仓库里的 `AGENTS.md` / `skills/`，请手动调用 `/agent-text-audit`。
+如需继续审计并双盲消融裁剪仓库里的 `AGENTS.md` / `skills/`，请手动调用 `/no-prose`。
