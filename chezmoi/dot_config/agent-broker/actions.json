@@ -9,11 +9,11 @@
       "argv": ["/bin/echo", "broker-ok:{note}"]
     },
     "gh-merge-pr": {
-      "description": "合并个人仓库 PR（免审批 + TG 静音审计通知，仅限 jiz4oh/*）",
+      "description": "合并个人仓库 PR（免审批 + TG 静音审计通知，仅限 jiz4oh/*，排除 jiz4oh/ansible）",
       "auto_approve": true,
       "notify": true,
       "params": {
-        "repo": "^jiz4oh/[A-Za-z0-9_.-]+$",
+        "repo": "^jiz4oh/(?!ansible$)[A-Za-z0-9_.-]+$",
         "pr": "^[0-9]+$"
       },
       "argv": ["gh", "pr", "merge", "{pr}", "--repo", "{repo}", "--squash", "--delete-branch"]
