@@ -26,12 +26,26 @@ fi
 # Find git subcommand (skip global flags like -C <dir>, -c k=v, --git-dir=...)
 subcmd=""
 subcmd_idx=0
+git_ctx_args=()
 args=("$@")
 i=0
 while [ "$i" -lt "${#args[@]}" ]; do
   tok="${args[$i]}"
   case "$tok" in
-    -C|-c|--git-dir|--work-tree|--namespace|--config-env)
+    -C|--git-dir|--work-tree)
+      git_ctx_args+=("$tok")
+      if [ $((i + 1)) -lt "${#args[@]}" ]; then
+        git_ctx_args+=("${args[$((i + 1))]}")
+      fi
+      i=$((i + 2))
+      continue
+      ;;
+    --git-dir=*|--work-tree=*)
+      git_ctx_args+=("$tok")
+      i=$((i + 1))
+      continue
+      ;;
+    -c|--namespace|--config-env)
       i=$((i + 2))
       continue
       ;;
@@ -47,9 +61,21 @@ while [ "$i" -lt "${#args[@]}" ]; do
   esac
 done
 
+is_protected_branch() {
+  case "$1" in
+    main|master|refs/heads/main|refs/heads/master|release/*|refs/heads/release/*|prod|prod/*|refs/heads/prod|refs/heads/prod/*)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
 if [ "$subcmd" = "push" ]; then
   is_dry_run=0
   blocked_reason=""
+  positional=()
   j=$((subcmd_idx + 1))
   while [ "$j" -lt "${#args[@]}" ]; do
     tok="${args[$j]}"
@@ -75,9 +101,42 @@ if [ "$subcmd" = "push" ]; then
       +*)
         blocked_reason="force refspec push ($tok)"
         ;;
+      --repo|--receive-pack|--exec|-o|--push-option)
+        j=$((j + 2))
+        continue
+        ;;
+      -*)
+        ;;
+      *)
+        positional+=("$tok")
+        ;;
     esac
     j=$((j + 1))
   done
+
+  # Guard against implicit pushes (bare `git push` on main/master, or `push.default=upstream`
+  # pushing a feature branch that tracks origin/master into remote master).
+  if [ -z "$blocked_reason" ] && [ "$is_dry_run" -eq 0 ]; then
+    cur_branch="$("$real_git" ${git_ctx_args[@]+"${git_ctx_args[@]}"} symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+    push_default="$("$real_git" ${git_ctx_args[@]+"${git_ctx_args[@]}"} config --get push.default 2>/dev/null || true)"
+    has_explicit_colon=0
+    if [ "${#positional[@]}" -gt 1 ]; then
+      for p in "${positional[@]:1}"; do
+        case "$p" in
+          *:*) has_explicit_colon=1 ;;
+        esac
+      done
+    fi
+    if [ "${#positional[@]}" -le 1 ] && [ -n "$cur_branch" ] && is_protected_branch "$cur_branch"; then
+      blocked_reason="implicit push from protected branch ($cur_branch)"
+    elif [ "$has_explicit_colon" -eq 0 ] && [ "$push_default" = "upstream" ] && [ -n "$cur_branch" ]; then
+      upstream_ref="$("$real_git" ${git_ctx_args[@]+"${git_ctx_args[@]}"} rev-parse --abbrev-ref --symbolic-full-name "${cur_branch}@{upstream}" 2>/dev/null || true)"
+      upstream_branch="${upstream_ref#*/}"
+      if [ -n "$upstream_branch" ] && is_protected_branch "$upstream_branch"; then
+        blocked_reason="push with push.default=upstream targeting protected upstream ($upstream_ref)"
+      fi
+    fi
+  fi
 
   if [ -n "$blocked_reason" ] && [ "$is_dry_run" -eq 0 ]; then
     cat >&2 <<EOF

@@ -735,6 +735,47 @@ class CommandShimsTest(unittest.TestCase):
             self.assertEqual(aenv["CLOUDFLARE_API_TOKEN"], "cf_test_tok")
             self.assertEqual(aenv["CLOUDFLARE_ACCOUNT_ID"], "cf_test_acc")
 
+    def test_git_shim_blocks_implicit_and_upstream_master_push(self):
+        with tempfile.TemporaryDirectory() as td:
+            shim_dir = Path(td) / "bin"
+            shim_dir.mkdir()
+            dst = shim_dir / "git"
+            dst.write_text((AGENT_BIN_DIR / "executable_git").read_text(encoding="utf-8"), encoding="utf-8")
+            dst.chmod(0o755)
+
+            origin = Path(td) / "origin.git"
+            work = Path(td) / "work"
+            subprocess.run(["/usr/bin/git", "init", "--bare", "-b", "master", str(origin)], check=True, capture_output=True)
+            subprocess.run(["/usr/bin/git", "clone", str(origin), str(work)], check=True, capture_output=True)
+            subprocess.run(["/usr/bin/git", "-C", str(work), "config", "user.email", "t@example.com"], check=True)
+            subprocess.run(["/usr/bin/git", "-C", str(work), "config", "user.name", "t"], check=True)
+            (work / "a.txt").write_text("hi\n", encoding="utf-8")
+            subprocess.run(["/usr/bin/git", "-C", str(work), "add", "a.txt"], check=True)
+            subprocess.run(["/usr/bin/git", "-C", str(work), "commit", "-m", "init"], check=True, capture_output=True)
+            subprocess.run(["/usr/bin/git", "-C", str(work), "push", "-u", "origin", "master"], check=True, capture_output=True)
+
+            env = os.environ.copy()
+            env["AGENT_HOME"] = td
+            env["PATH"] = f"{shim_dir}:{env['PATH']}"
+            env.pop("AGENT_BROKER_EXEC", None)
+
+            # 1. Bare `git push` on master is blocked
+            p_bare = subprocess.run(["git", "-C", str(work), "push"], env=env, capture_output=True, text=True)
+            self.assertEqual(p_bare.returncode, 126)
+            self.assertIn("implicit push from protected branch", p_bare.stderr)
+
+            # 2. Feature branch tracking origin/master with push.default=upstream is blocked
+            subprocess.run(["/usr/bin/git", "-C", str(work), "checkout", "-b", "fix/demo", "origin/master"], check=True, capture_output=True)
+            subprocess.run(["/usr/bin/git", "-C", str(work), "config", "push.default", "upstream"], check=True)
+            p_up = subprocess.run(["git", "-C", str(work), "push", "-u", "origin", "fix/demo"], env=env, capture_output=True, text=True)
+            self.assertEqual(p_up.returncode, 126)
+            self.assertIn("push.default=upstream", p_up.stderr)
+
+            # 3. With push.default=current, pushing feature branch succeeds to origin/fix/demo
+            subprocess.run(["/usr/bin/git", "-C", str(work), "config", "push.default", "current"], check=True)
+            p_ok = subprocess.run(["git", "-C", str(work), "push", "-u", "origin", "fix/demo"], env=env, capture_output=True, text=True)
+            self.assertEqual(p_ok.returncode, 0, p_ok.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
