@@ -16,7 +16,7 @@
         "repo": "^jiz4oh/(?!ansible$)[A-Za-z0-9_.-]+$",
         "pr": "^[0-9]+$"
       },
-      "argv": ["gh", "pr", "merge", "{pr}", "--repo", "{repo}", "--squash", "--delete-branch"]
+      "argv": ["gh", "pr", "merge", "{pr}", "--repo", "{repo}", "--rebase", "--delete-branch"]
     },
     "gh-create-release": {
       "description": "发布 GitHub Release（示例，按需调整）",
