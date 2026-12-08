@@ -4,23 +4,10 @@
 
 [[plugins]]
 agent = "codex"
-marketplace = "openviking"
-plugin = "openviking-memory"
-source = "https://github.com/volcengine/OpenViking.git"
-ref = "main"
-sparse_paths = ["examples/codex-memory-plugin", ".agents"]
-shared_skills = []
-
-[[plugins]]
-agent = "codex"
 marketplace = "ponytail"
 plugin = "ponytail"
 source = "https://github.com/DietrichGebert/ponytail.git"
 shared_skills = []
-
-[[plugins]]
-agent = "opencode"
-plugin = "@openviking/opencode-plugin"
 
 [[plugins]]
 agent = "opencode"

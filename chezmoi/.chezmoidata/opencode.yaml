@@ -194,29 +194,8 @@ opencode:
       - { action: external_directory, resource: "~/go/pkg/mod/**", effect: allow }
       - { action: external_directory, resource: "/Users/jiz4oh/go/pkg/mod/**", effect: allow }
 
-      # Hide unused openviking admin tools from the model tool list (a resource "*"
-      # deny removes the schema; ~2.7k tok/request, 0 calls 11-16..11-25).
-      - { action: openviking_add_resource, resource: "*", effect: deny }
-      - { action: openviking_add_skill, resource: "*", effect: deny }
-      - { action: openviking_set_acl, resource: "*", effect: deny }
-      - { action: openviking_list_users, resource: "*", effect: deny }
-
     agent:
       plan:
         disable: true
       general:
         disable: true
-
-    mcp:
-      servers:
-        openviking:
-          type: remote
-          url: http://qnap.ts.jiz4oh.com:1933/mcp
-          oauth: false
-          codemode: false
-          headers:
-            Authorization: "Bearer {file:~/.openviking/mcp_api_key}"
-          timeout:
-            startup: 15000
-            catalog: 15000
-            execution: 15000

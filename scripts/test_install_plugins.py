@@ -26,7 +26,7 @@ class InstallPluginsTest(unittest.TestCase):
             subprocess.run(command, check=True, capture_output=True, text=True)
             first = json.loads(config.read_text())
             self.assertEqual(first["plugin"], original["plugin"])
-            self.assertEqual(first["plugins"], [str(ROOT / "scripts/opencode_ponytail")])
+            self.assertEqual(first["plugins"], ["@dietrichgebert/ponytail"])
             self.assertEqual(first["mcp"], original["mcp"])
 
             subprocess.run(command, check=True, capture_output=True, text=True)
@@ -42,20 +42,13 @@ class InstallPluginsTest(unittest.TestCase):
 
         self.assertIn(
             "would run: codex plugin marketplace add "
-            "https://github.com/volcengine/OpenViking.git --ref main "
-            "--sparse examples/codex-memory-plugin --sparse .agents",
-            result.stdout,
-        )
-        self.assertIn("would run: codex plugin marketplace upgrade openviking", result.stdout)
-        self.assertIn("would run: codex plugin add openviking-memory@openviking", result.stdout)
-        self.assertIn(
-            "would run: codex plugin marketplace add "
             "https://github.com/DietrichGebert/ponytail.git",
             result.stdout,
         )
         self.assertIn("would run: codex plugin add ponytail@ponytail", result.stdout)
+        self.assertNotIn("openviking", result.stdout)
         self.assertIn("OpenCode plugins", result.stdout)
-        self.assertIn(str(ROOT / "scripts/opencode_ponytail"), result.stdout)
+        self.assertIn("@dietrichgebert/ponytail", result.stdout)
         self.assertIn("plugins sync complete", result.stdout)
 
     def test_registry_uses_separate_agent_entries(self):
@@ -64,7 +57,7 @@ class InstallPluginsTest(unittest.TestCase):
             check=True, capture_output=True, text=True,
         )
         entries = json.loads(result.stdout)
-        self.assertEqual([entry["agent"] for entry in entries], ["codex", "codex", "opencode", "opencode"])
+        self.assertEqual([entry["agent"] for entry in entries], ["codex", "opencode"])
         self.assertTrue(all("opencode" not in entry for entry in entries))
         self.assertTrue(all("marketplace" not in entry for entry in entries if entry["agent"] == "opencode"))
 
