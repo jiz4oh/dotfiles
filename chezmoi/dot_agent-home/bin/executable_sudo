@@ -19,6 +19,8 @@ fi
 
 cat >&2 <<'EOF'
 [agent-auth] Direct sudo is disabled in agent sessions.
-- Use `~/bin/agent-approve list` or `~/bin/agent-approve propose` to request Telegram approval for privileged operations (see agent-broker skill).
+- Run `~/bin/agent-approve list` to see allowlisted actions.
+- For a one-shot privileged command, use `~/bin/agent-approve exec --summary "<摘要>" -- <cmd...>` (note: `sudo` itself is blocked in `exec`; target the specific Broker-authorized command or remote `ssh <host> sudo /usr/local/sbin/opsctl-*`).
+- For recurring commands, use `~/bin/agent-approve propose` (see agent-broker skill).
 EOF
 exit 126
