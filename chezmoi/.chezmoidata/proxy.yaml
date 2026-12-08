@@ -7,13 +7,12 @@ proxy:
     - 127.0.0.0/8
     - "::1"
 
-    # Private networks
+    # Private networks (omit IPv6 CIDRs like fc00::/7, fe80::/10: httpx wraps
+    # them as all://[fc00::/7] and raises InvalidURL: Invalid port: ':')
     - 10.0.0.0/8
     - 172.16.0.0/12
     - 192.168.0.0/16
     - 169.254.0.0/16
-    - "fc00::/7"
-    - "fe80::/10"
 
     # Tailscale
     - 100.64.0.0/10
