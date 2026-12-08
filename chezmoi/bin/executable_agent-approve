@@ -91,7 +91,10 @@ def main(argv: list[str]) -> int:
     exec_p.add_argument("--timeout", type=int, default=300, help="Approval timeout in seconds (10-600)")
     exec_p.add_argument("argv", nargs=argparse.REMAINDER, help="Command argv after '--'")
 
-    prop_p = sub.add_parser("propose", help="Propose a new allowlisted action for Telegram approval")
+    prop_p = sub.add_parser(
+        "propose",
+        help="Propose a new parameterized allowlisted template (requires {param}; for fixed/one-shot commands use 'exec')",
+    )
     prop_p.add_argument("action", help="New action name (e.g. deploy-myapp)")
     prop_p.add_argument("--description", required=True, help="Short description of what the action does")
     prop_p.add_argument("--summary", required=True, help="Why this action should be added")

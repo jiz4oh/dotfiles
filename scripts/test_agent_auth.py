@@ -57,6 +57,39 @@ class AgentBrokerSecurityTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     BROKER.validate_proposed_action(name, body, self.base_actions)
 
+        with self.assertRaisesRegex(ValueError, "agent-approve exec"):
+            BROKER.validate_proposed_action(
+                "qnap-apply-slaac",
+                {
+                    "description": "One-shot QNAP script",
+                    "argv": ["ssh", "-o", "BatchMode=yes", "qnap", "/share/Config/shellcrash/apply.sh"],
+                    "params": {},
+                },
+                self.base_actions,
+            )
+
+        with self.assertRaisesRegex(ValueError, "agent-approve exec"):
+            BROKER.validate_proposed_action(
+                "qnap-dummy-param",
+                {
+                    "description": "Dummy param bypass attempt",
+                    "argv": ["ssh", "qnap", "/share/Config/shellcrash/apply.sh"],
+                    "params": {"dummy": "^[a-z]+$"},
+                },
+                self.base_actions,
+            )
+
+        with self.assertRaisesRegex(ValueError, "Unused params"):
+            BROKER.validate_proposed_action(
+                "qnap-unused-param",
+                {
+                    "description": "Extra unused param",
+                    "argv": ["ssh", "qnap", "/share/Config/shellcrash/apply.sh", "{ref}"],
+                    "params": {"ref": "^[a-z0-9-]+$", "extra": "^[a-z]+$"},
+                },
+                self.base_actions,
+            )
+
     def test_accepts_valid_ssh_deploy_and_forces_auto_approve_false(self):
         cleaned = BROKER.validate_proposed_action(
             "deploy-qiaogram",

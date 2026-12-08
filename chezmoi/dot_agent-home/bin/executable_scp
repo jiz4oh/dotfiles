@@ -20,7 +20,7 @@ fi
 cat >&2 <<'EOF'
 [agent-auth] Direct SCP is disabled in agent sessions.
 - Run `~/bin/agent-approve list` to check `known_hosts` and `staging_dir`.
-- For a one-shot transfer, stage files in `staging_dir` and run `~/bin/agent-approve exec --summary "<摘要>" -- scp ...`.
-- For recurring transfers, use `~/bin/agent-approve propose` (see agent-broker skill).
+- For a fixed or one-shot transfer, stage files in `staging_dir` and run `~/bin/agent-approve exec --summary "<摘要>" -- scp ...`.
+- Only use `~/bin/agent-approve propose` for recurring parameterized templates (must include `{param}`; parameterless proposals are rejected).
 EOF
 exit 126

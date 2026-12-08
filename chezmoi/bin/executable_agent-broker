@@ -230,6 +230,14 @@ def validate_proposed_action(
     missing = used - set(clean_params.keys())
     if missing:
         raise ValueError(f"Placeholders missing from params: {', '.join(sorted(missing))}")
+    if not clean_params or not used:
+        raise ValueError(
+            "Proposed actions must be parameterized templates (at least one {param} placeholder in argv/cwd); "
+            "for fixed/one-shot commands use 'agent-approve exec' instead"
+        )
+    unused = set(clean_params.keys()) - used
+    if unused:
+        raise ValueError(f"Unused params not referenced in argv/cwd: {', '.join(sorted(unused))}")
 
     cleaned: dict[str, Any] = {
         "description": description,
@@ -1206,6 +1214,12 @@ def make_handler(state: BrokerState) -> type[BaseHTTPRequestHandler]:
                     payload: dict[str, Any] = {
                         "actions": summary,
                         "known_hosts": parse_ssh_host_aliases(),
+                        "usage_hint": (
+                            "Missing action? Use 'agent-approve exec --summary \"...\" -- <cmd...>' "
+                            "(single TG approval, executes immediately). "
+                            "Only use 'propose' for reusable parameterized templates with {param} placeholders "
+                            "(parameterless proposals are rejected)."
+                        ),
                     }
                     if state.staging_dir:
                         payload["staging_dir"] = state.staging_dir

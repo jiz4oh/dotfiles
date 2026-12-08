@@ -22,7 +22,7 @@ fi
 cat >&2 <<'EOF'
 [agent-auth] Direct SSH is disabled in agent sessions.
 - Run `~/bin/agent-approve list` to see allowlisted remote actions and available `known_hosts` aliases.
-- For a one-shot diagnostic/ops command, run `~/bin/agent-approve exec --summary "<摘要>" -- ssh <host> <cmd>` (single TG approval, not saved).
-- For a recurring parameterized command, propose it via `~/bin/agent-approve propose` (see agent-broker skill).
+- For a fixed or one-shot diagnostic/ops command, run `~/bin/agent-approve exec --summary "<摘要>" -- ssh <host> <cmd>` (single TG approval, not saved).
+- Only use `~/bin/agent-approve propose` for recurring parameterized templates (must include `{param}`; parameterless proposals are rejected).
 EOF
 exit 126

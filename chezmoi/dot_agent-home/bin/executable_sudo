@@ -20,7 +20,7 @@ fi
 cat >&2 <<'EOF'
 [agent-auth] Direct sudo is disabled in agent sessions.
 - Run `~/bin/agent-approve list` to see allowlisted actions.
-- For a one-shot privileged command, use `~/bin/agent-approve exec --summary "<摘要>" -- <cmd...>` (note: `sudo` itself is blocked in `exec`; target the specific Broker-authorized command or remote `ssh <host> sudo /usr/local/sbin/opsctl-*`).
-- For recurring commands, use `~/bin/agent-approve propose` (see agent-broker skill).
+- For a fixed or one-shot privileged command, use `~/bin/agent-approve exec --summary "<摘要>" -- <cmd...>` (note: `sudo` itself is blocked in `exec`; target the specific Broker-authorized command or remote `ssh <host> sudo /usr/local/sbin/opsctl-*`).
+- Only use `~/bin/agent-approve propose` for recurring parameterized templates (must include `{param}`; parameterless proposals are rejected).
 EOF
 exit 126
