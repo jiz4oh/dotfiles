@@ -19,6 +19,8 @@ fi
 
 cat >&2 <<'EOF'
 [agent-auth] Direct SCP is disabled in agent sessions.
-- Use `~/bin/agent-approve list` or `~/bin/agent-approve propose` to run approved remote transfer/deploy actions via Telegram broker (see agent-broker skill).
+- Run `~/bin/agent-approve list` to check `known_hosts` and `staging_dir`.
+- For a one-shot transfer, stage files in `staging_dir` and run `~/bin/agent-approve exec --summary "<摘要>" -- scp ...`.
+- For recurring transfers, use `~/bin/agent-approve propose` (see agent-broker skill).
 EOF
 exit 126
