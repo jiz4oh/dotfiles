@@ -2,6 +2,7 @@
 name: project-knowledge
 summary: "Discover, interview for, and maintain high-value project decision knowledge as repository-local Markdown under `.agents/knowledge/`: invariants, rationale, authority boundaries, compatibility constraints, transitional states, and acceptance criteria that agents cannot safely infer from repository inspection alone."
 description: Use when initializing, refreshing, or auditing Project Knowledge for an existing codebase. Inspect the repository first, detect non-obvious boundaries and risky ambiguities, interview the user for missing rationale and intent, then write a small set of focused knowledge files under `.agents/knowledge/`. Do not merely print the proposed knowledge in chat and do not generate a repository summary.
+disable-model-invocation: true
 ---
 
 # Project Knowledge
@@ -257,7 +258,6 @@ Start with high-signal sources that exist:
 - integration code;
 - representative tests;
 - issue/plan docs stored in the repository;
-- OpenChamber project configuration;
 - task runner / mise configuration.
 
 For Rails projects, commonly inspect:
@@ -544,7 +544,7 @@ Ask a targeted follow-up only if the conflict materially affects the final knowl
 
 Produce a **small set of focused entries**, not an encyclopedia.
 
-For OpenChamber, use Notes / Plans / Todos only when each is genuinely useful.
+Use Notes / Plans / Todos only when each is genuinely useful.
 
 Do not manufacture content to populate every category.
 

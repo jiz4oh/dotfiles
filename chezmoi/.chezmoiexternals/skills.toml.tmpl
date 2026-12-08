@@ -7,10 +7,9 @@
   clone.args = ["--filter=blob:none"]
   pull.args = ["--ff-only"]
   x.skills = [
-    "ponytail=skills/ponytail",
     "ponytail-review=skills/ponytail-review",
-    "ponytail-audit=skills/ponytail-audit"
   ]
+  x.disable_model_invocation = ["ponytail-review"]
 
 [".agents/skill-sources/pstack"]
   type = "git-repo"
@@ -19,47 +18,10 @@
   clone.args = ["--filter=blob:none"]
   pull.args = ["--ff-only"]
   x.skills = [
-    # Intent refinement
-    "reframe=skills/reframe",
     "sharpen=skills/sharpen",
-
-    # Investigation
-    "how=skills/how",
-    "why=skills/why",
-    "blast-radius=skills/blast-radius",
-
-    # Architecture and decision
-    "architect=skills/architect",
-    "interrogate=skills/interrogate",
-    "arena=skills/arena",
-
-    # Execution
-    "swarm=skills/swarm",
     "poteto-mode=skills/poteto-mode",
-
-    # Quality and verification
     "no-prose=skills/no-prose",
-    "unslop=skills/unslop",
-    "benchmark-checklist=skills/benchmark-checklist",
-    "create-verification-skill=skills/create-verification-skill",
-    "maintain-verification-skill=skills/maintain-verification-skill",
   ]
-
-[".agents/skill-sources/show-me"]
-  type = "git-repo"
-  url = "https://github.com/humanlayer/skills"
-  refreshPeriod = "72h"
-  clone.args = ["--filter=blob:none"]
-  pull.args = ["--ff-only"]
-  x.skills = ["show-me=plugins/show-me"]
-
-[".agents/skill-sources/Waza"]
-  type = "git-repo"
-  url = "https://github.com/tw93/Waza"
-  refreshPeriod = "72h"
-  clone.args = ["--filter=blob:none"]
-  pull.args = ["--ff-only"]
-  x.skills = ["Waza=skills"]
 
 [".agents/skill-sources/mattpocock"]
   type = "git-repo"
@@ -67,33 +29,10 @@
   refreshPeriod = "72h"
   clone.args = ["--filter=blob:none"]
   pull.args = ["--ff-only"]
-  # Keep the stable engineering group discoverable as upstream adds skills.
-  # `handoff` stays first-party, so productivity skills are listed explicitly.
   x.skills = [
-    "mattpocock-engneering=skills/engineering",
-    "grill-me=skills/productivity/grill-me",
     "grilling=skills/productivity/grilling",
-    "teach=skills/productivity/teach",
-    "to-questionnaire=skills/productivity/to-questionnaire",
-    "wait-what=skills/productivity/wait-what",
     "writing-for-agents=skills/productivity/writing-for-agents",
   ]
-
-[".agents/skill-sources/vercel-labs"]
-  type = "git-repo"
-  url = "https://github.com/vercel-labs/skills"
-  refreshPeriod = "72h"
-  clone.args = ["--filter=blob:none"]
-  pull.args = ["--ff-only"]
-  x.skills = ["find-skills=skills/find-skills"]
-
-[".agents/skill-sources/notebooklm-skill"]
-  type = "git-repo"
-  url = "https://github.com/PleasePrompto/notebooklm-skill"
-  refreshPeriod = "72h"
-  clone.args = ["--filter=blob:none"]
-  pull.args = ["--ff-only"]
-  x.skills = ["notellm=."]
 
 [".agents/skill-sources/swiftui"]
   type = "git-repo"
@@ -101,15 +40,7 @@
   refreshPeriod = "72h"
   clone.args = ["--filter=blob:none"]
   pull.args = ["--ff-only"]
-  x.skills = ["swiftui-pro=."]
-
-[".agents/skill-sources/reverse-skill"]
-  type = "git-repo"
-  url = "https://github.com/zhaoxuya520/reverse-skill.git"
-  refreshPeriod = "72h"
-  clone.args = ["--filter=blob:none"]
-  pull.args = ["--ff-only"]
-  x.skills = ["reverse-skill-router=skills"]
+  x.skills = ["swiftui-pro=swiftui-pro"]
 
 [".agents/skills/tg-cli"]
   type = "git-repo"
@@ -139,6 +70,7 @@
   clone.args = ["--filter=blob:none"]
   pull.args = ["--ff-only"]
   x.skills = ["ffmpeg-skill=."]
+  x.disable_model_invocation = ["ffmpeg-skill"]
 
 [".agents/skill-sources/answer-me-with-html"]
   type = "git-repo"
@@ -147,6 +79,14 @@
   clone.args = ["--filter=blob:none"]
   pull.args = ["--ff-only"]
   x.skills = ["answer-me-with-html=skills/answer-me-with-html"]
+
+[".agents/skill-sources/janestreet"]
+  type = "git-repo"
+  url = "https://github.com/janestreet/agent_skills"
+  refreshPeriod = "72h"
+  clone.args = ["--filter=blob:none"]
+  pull.args = ["--ff-only"]
+  x.skills = ["socratic-tutor=socratic-tutor"]
 
 [".agents/skill-sources/ast-grep"]
   type = "git-repo"

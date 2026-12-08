@@ -8,6 +8,7 @@ SKILLS_EXTERNALS_FILE="$BASE/chezmoi/.chezmoiexternals/skills.toml"
 SKILLS_EXTERNALS_TEMPLATE="$BASE/chezmoi/.chezmoiexternals/skills.toml.tmpl"
 LOCAL_SKILLS_DIR="${LOCAL_SKILLS_DIR:-$HOME/.agents/skills}"
 PRUNE="${PRUNE:-0}"
+MANUAL_MARKER=".managed-manual-source"
 
 usage() {
   cat <<'EOF'
@@ -16,16 +17,22 @@ Usage:
 
 Environment:
   LOCAL_SKILLS_DIR=...  local skills directory, defaults to $HOME/.agents/skills
-  PRUNE=1              remove stale local symlinks not declared in .chezmoiexternals/skills.toml
+  PRUNE=1              remove stale local symlinks/wrappers not declared in .chezmoiexternals/skills.toml
 
 This script treats .chezmoiexternals/skills.toml(.tmpl) as the source of truth
-for external skill entrypoints. It reads x.skills from
-.agents/skill-sources/* sections and creates local symlinks under:
+for external skill entrypoints. It reads x.skills (and optional
+x.disable_model_invocation) from .agents/skill-sources/* sections and creates
+local symlinks (or managed manual-only wrappers) under:
   $HOME/.agents/skills/<skill-name>
 
 x.skills entries use the form:
   <skill-name>=<relative-path>  link one skill explicitly
   *=<relative-directory>        discover immediate child directories that contain SKILL.md
+
+x.disable_model_invocation entries list skill names whose local entrypoint
+should be materialized as a managed wrapper directory with
+`disable-model-invocation: true` injected into SKILL.md frontmatter without
+dirtying the upstream external git repository.
 
 Local first-party skills should remain as real directories in:
   $HOME/.agents/skills/<skill-name>/
@@ -56,6 +63,7 @@ updated=0
 unchanged=0
 warnings=0
 declared_names=()
+manual_names=()
 skill_rows_file="$(mktemp)"
 skills_config_file="$(mktemp)"
 trap 'rm -f "$skill_rows_file" "$skills_config_file"' EXIT
@@ -114,6 +122,18 @@ while i < lines.length
         puts ["row", source_id, name, relpath].join("\t")
       end
     end
+  elsif current_section && line =~ /^\s*x\.disable_model_invocation\s*=\s*\[/
+    block = line.dup
+    until block.include?("]")
+      i += 1
+      break if i >= lines.length
+      block << "\n" << lines[i]
+    end
+
+    block.scan(/"([^"]+)"/).flatten.each do |name|
+      next if name.nil? || name.empty?
+      puts ["dmi", name].join("\t")
+    end
   end
 
   i += 1
@@ -160,6 +180,17 @@ while i < len(lines):
                 print("\t".join(["discover", source_id, relpath]))
             else:
                 print("\t".join(["row", source_id, name, relpath]))
+    elif section and re.match(r'^\s*x\.disable_model_invocation\s*=\s*\[', line):
+        block = line
+        while ']' not in block:
+            i += 1
+            if i >= len(lines):
+                break
+            block += "\n" + lines[i]
+
+        for name in re.findall(r'"([^"]+)"', block):
+            if name:
+                print("\t".join(["dmi", name]))
 
     i += 1
 PY
@@ -167,6 +198,13 @@ else
   warn "no working ruby or python3; skipping skill sync"
   exit 0
 fi
+
+# Collect x.disable_model_invocation entries before syncing skills.
+while IFS=$'\t' read -r row_type field1 _rest; do
+  if [ "${row_type:-}" = "dmi" ] && [ -n "${field1:-}" ]; then
+    manual_names+=("$field1")
+  fi
+done < "$skill_rows_file"
 
 is_declared() {
   local skill_name="$1"
@@ -181,6 +219,158 @@ is_declared() {
   done
 
   return 1
+}
+
+is_manual_only() {
+  local skill_name="$1"
+  local known_name
+
+  [ "${#manual_names[@]}" -gt 0 ] || return 1
+
+  for known_name in "${manual_names[@]}"; do
+    if [ "$known_name" = "$skill_name" ]; then
+      return 0
+    fi
+  done
+
+  return 1
+}
+
+render_manual_skill_md() {
+  local src_md="$1"
+  local dst_md="$2"
+
+  if python_usable; then
+    python3 - "$src_md" "$dst_md" <<'PY'
+import re
+import sys
+
+src, dst = sys.argv[1], sys.argv[2]
+with open(src, 'r', encoding='utf-8') as f:
+    text = f.read()
+
+m = re.match(r'^(---\s*\n)(.*?)(\n---\s*(?:\n|$))', text, re.S)
+if m:
+    fm = m.group(2)
+    if not re.search(r'^disable-model-invocation\s*:', fm, re.M):
+        fm = fm.rstrip('\n') + '\ndisable-model-invocation: true'
+    out = m.group(1) + fm + m.group(3) + text[m.end():]
+else:
+    out = '---\ndisable-model-invocation: true\n---\n\n' + text
+
+with open(dst, 'w', encoding='utf-8') as f:
+    f.write(out)
+PY
+  else
+    ruby - "$src_md" "$dst_md" <<'RUBY'
+src, dst = ARGV.fetch(0), ARGV.fetch(1)
+text = File.read(src)
+if (m = text.match(/\A(---\s*\n)(.*?)(\n---\s*(?:\n|\z))/m))
+  fm = m[2]
+  unless fm.match?(/^disable-model-invocation\s*:/)
+    fm = fm.sub(/\n*\z/, "\ndisable-model-invocation: true")
+  end
+  out = m[1] + fm + m[3] + m.post_match
+else
+  out = "---\ndisable-model-invocation: true\n---\n\n" + text
+end
+File.write(dst, out)
+RUBY
+  fi
+}
+
+sync_manual_wrapper() {
+  local skill_name="$1"
+  local source_path="$2"
+  local target_path="$3"
+  local entry_path="$4"
+  local was_existing=0
+  local changed=0
+  local tmp_md
+  local marker_file="$entry_path/$MANUAL_MARKER"
+  local child_path
+  local child_name
+  local expected_link
+  local existing_link
+
+  if [ ! -f "$source_path/SKILL.md" ]; then
+    warn "skip manual wrapper for '$skill_name': missing '$source_path/SKILL.md'"
+    warnings=$((warnings + 1))
+    return
+  fi
+
+  if [ -L "$entry_path" ]; then
+    rm -f "$entry_path"
+    mkdir -p "$entry_path"
+    was_existing=1
+    changed=1
+  elif [ -d "$entry_path" ]; then
+    if [ ! -f "$marker_file" ]; then
+      warn "local skill entry exists, keep it and skip $skill_name"
+      warnings=$((warnings + 1))
+      return
+    fi
+    was_existing=1
+  elif [ -e "$entry_path" ]; then
+    warn "local skill entry exists, keep it and skip $skill_name"
+    warnings=$((warnings + 1))
+    return
+  else
+    mkdir -p "$entry_path"
+  fi
+
+  tmp_md="$(mktemp)"
+  render_manual_skill_md "$source_path/SKILL.md" "$tmp_md"
+  if [ ! -f "$entry_path/SKILL.md" ] || ! cmp -s "$tmp_md" "$entry_path/SKILL.md"; then
+    mv "$tmp_md" "$entry_path/SKILL.md"
+    changed=1
+  else
+    rm -f "$tmp_md"
+  fi
+
+  if [ ! -f "$marker_file" ] || [ "$(cat "$marker_file")" != "$target_path" ]; then
+    printf '%s\n' "$target_path" > "$marker_file"
+    changed=1
+  fi
+
+  # Symlink sibling entries (scripts, references, assets, etc.) into the wrapper.
+  for child_path in "$source_path"/*; do
+    [ -e "$child_path" ] || [ -L "$child_path" ] || continue
+    child_name="${child_path##*/}"
+    case "$child_name" in
+      SKILL.md | "$MANUAL_MARKER" | .git ) continue ;;
+    esac
+    expected_link="../$target_path/$child_name"
+    if [ -L "$entry_path/$child_name" ]; then
+      existing_link="$(readlink "$entry_path/$child_name")"
+      if [ "$existing_link" != "$expected_link" ]; then
+        rm -f "$entry_path/$child_name"
+        ln -s "$expected_link" "$entry_path/$child_name"
+        changed=1
+      fi
+    elif [ ! -e "$entry_path/$child_name" ]; then
+      ln -s "$expected_link" "$entry_path/$child_name"
+      changed=1
+    fi
+  done
+
+  # Remove stale sibling symlinks no longer present in upstream source.
+  for child_path in "$entry_path"/*; do
+    [ -L "$child_path" ] || continue
+    child_name="${child_path##*/}"
+    if [ ! -e "$source_path/$child_name" ] && [ ! -L "$source_path/$child_name" ]; then
+      rm -f "$child_path"
+      changed=1
+    fi
+  done
+
+  if [ "$was_existing" -eq 0 ]; then
+    created=$((created + 1))
+  elif [ "$changed" -eq 1 ]; then
+    updated=$((updated + 1))
+  else
+    unchanged=$((unchanged + 1))
+  fi
 }
 
 sync_skill() {
@@ -245,6 +435,18 @@ sync_skill() {
   if [ ! -e "$source_path" ]; then
     warn "skip skill '$skill_name': missing declared path '$source_path'"
     warnings=$((warnings + 1))
+    return
+  fi
+
+  if is_manual_only "$skill_name"; then
+    sync_manual_wrapper "$skill_name" "$source_path" "$target_path" "$entry_path"
+    return
+  fi
+
+  if [ -d "$entry_path" ] && [ -f "$entry_path/$MANUAL_MARKER" ]; then
+    rm -rf "$entry_path"
+    ln -s "$target_path" "$entry_path"
+    updated=$((updated + 1))
     return
   fi
 
@@ -337,13 +539,22 @@ done < "$skill_rows_file"
 
 for entry_path in "$LOCAL_SKILLS_DIR"/*; do
   [ -e "$entry_path" ] || [ -L "$entry_path" ] || continue
-  [ -L "$entry_path" ] || continue
 
-  current="$(readlink "$entry_path")"
-  case "$current" in
-    ../skill-sources/* ) ;;
-    * ) continue ;;
-  esac
+  is_managed=0
+  current=""
+  if [ -L "$entry_path" ]; then
+    current="$(readlink "$entry_path")"
+    case "$current" in
+      ../skill-sources/* ) is_managed=1 ;;
+    esac
+  elif [ -d "$entry_path" ] && [ -f "$entry_path/$MANUAL_MARKER" ]; then
+    current="$(cat "$entry_path/$MANUAL_MARKER")"
+    case "$current" in
+      ../skill-sources/* ) is_managed=1 ;;
+    esac
+  fi
+
+  [ "$is_managed" -eq 1 ] || continue
 
   skill_name="${entry_path##*/}"
 
@@ -360,10 +571,10 @@ for entry_path in "$LOCAL_SKILLS_DIR"/*; do
   fi
 
   if [ "$PRUNE" = "1" ]; then
-    rm -f "$entry_path"
+    rm -rf "$entry_path"
     echo "pruned: $skill_name"
   else
-    warn "undeclared local skill symlink preserved: $skill_name -> $current"
+    warn "undeclared local skill entry preserved: $skill_name -> $current"
     warnings=$((warnings + 1))
   fi
 done
