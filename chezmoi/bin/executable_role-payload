@@ -9,13 +9,12 @@ ROLES_DIR="${ROLES_DIR:-$HOME/.agents/roles}"
 usage() {
   cat <<'USAGE'
 Usage:
-  role-payload <role> [--provider opencode|codex|antigravity]          delegate_task arguments + task preamble
-  role-payload <role> --model [--provider opencode|codex|antigravity]  print the target model slug only
-  role-payload --list                                                  list available roles
+  role-payload <role> [--provider antigravity|opencode]          delegate_task arguments + task preamble
+  role-payload <role> --model [--provider antigravity|opencode]  print the target model slug only
+  role-payload --list                                            list available roles
 
 Provider mapping (checked against T3 Code provider catalogs):
   opencode (default)  model as-is,                    effort -> options.variant
-  codex               model without "magpie/",        effort -> options.reasoningEffort
   antigravity         model without "antigravity/",   effort -> options.thought_level
 A role without a model prints "target: omit": the child inherits the caller's
 provider, model and options.
@@ -88,15 +87,11 @@ fi
 
 case "$provider" in
   opencode) option_id=variant ;;
-  codex) option_id=reasoningEffort ;;
   antigravity) option_id=thought_level ;;
-  *) die "no verified mapping for provider: $provider (use opencode, codex, or antigravity)" ;;
+  *) die "no verified mapping for provider: $provider (use antigravity or opencode)" ;;
 esac
 
-if [[ -n "$model" && "$provider" == codex ]]; then
-  [[ "$model" == magpie/* ]] || die "no verified codex slug for $model (only magpie/* maps)"
-  model="${model#magpie/}"
-elif [[ -n "$model" && "$provider" == antigravity ]]; then
+if [[ -n "$model" && "$provider" == antigravity ]]; then
   [[ "$model" == antigravity/* ]] || die "no verified antigravity slug for $model (only antigravity/* maps)"
   model="${model#antigravity/}"
 fi
@@ -111,17 +106,14 @@ if [[ -n "$model" ]]; then
   target="{\"providerInstanceId\":\"$provider\",\"model\":\"$model\""
   [[ -n "$effort" ]] && target+=",\"options\":{\"$option_id\":\"$effort\"}"
   target+="}"
-  check="providerInstanceId=$provider model=$model $option_id=${effort:-<none>}"
 else
   target="omit"
-  check="inherit (same provider, model and options as the caller)"
 fi
 
 cat <<OUT
 role: $t3_role
 isolation: worktree
 target: $target
-check: $check
 
 <role name="$role">
 OUT

@@ -24,22 +24,21 @@ disable-model-invocation: true
 
 | role | 用途 | T3 role | 模型 / effort |
 | --- | --- | --- | --- |
-| explore | 只读调查、跨文件检索 | research | `magpie/auto/deepseek-v4.1-flash` / low |
-| debugger | 未知原因的故障定位（只读） | general | `magpie/group/gpt-6.2-sol` / high |
-| reviewer | 独立审查已提交的分支、commit 或 PR（只读） | review | `magpie/group/gpt-6.2-sol` / high |
-| pcm | 项目知识与决策沉淀，只写 `.agents/knowledge/`，经 Git/PR 集成 | general | `magpie/group/gpt-6.2-sol` / medium |
-| implementer | 编码 Worker：独立分支实现、验证、提交、开 PR，不合并 | implementation | 继承 Coordinator（当前 `antigravity / gemini-4-neon`） |
+| explore | 只读调查、跨文件检索 | research | 继承 Coordinator（`target: omit`） |
+| debugger | 未知原因的故障定位（只读） | general | 继承 Coordinator（`target: omit`） |
+| reviewer | 独立审查已提交的分支、commit 或 PR（只读） | review | 默认继承 Coordinator；高风险盲审可按需切 `antigravity / claude-opus-5-5` |
+| pcm | 项目知识与决策沉淀，只写 `.agents/knowledge/`，经 Git/PR 集成 | general | 继承 Coordinator（`target: omit`） |
+| implementer | 编码 Worker：独立分支实现、验证、提交、开 PR，不合并 | implementation | 继承 Coordinator（`target: omit`） |
 
 模型与 effort 以 `role-payload` 输出为准；表格只是速查。
 
 委派步骤：
 
-1. 运行 `role-payload <role>`（`role-payload --list` 看可用角色，跨 provider 加 `--provider codex|antigravity`）。输出的 `role`、`isolation`、`target` 直接作为 `delegate_task` 参数：`target` 是 JSON，原样使用；`target: omit` 时不传 `target`，子任务继承 Coordinator 的 provider、模型和选项。从 `<role name="…">` 到 `任务：` 整段放进 `task` 开头，`任务：` 后补范围、验收标准、交付物。手写模型或 effort 一律不算（高复杂度架构/重构确需临时指定 `antigravity` 下的 `claude-opus-5-5` / `claude-sonnet-5-5` 时，先查 `orchestrator_capabilities` 核实模型和 `thought_level`）。
+1. 运行 `role-payload <role>`（`role-payload --list` 看可用角色，跨 provider 加 `--provider antigravity|opencode`）。输出的 `role`、`isolation`、`target` 直接作为 `delegate_task` 参数：`target: omit` 时不传 `target`，子任务继承 Coordinator 的 provider、模型和选项。从 `<role name="…">` 到 `任务：` 整段放进 `task` 开头，`任务：` 后补范围、验收标准、交付物。仅在高风险盲审或高复杂度架构/重构确需临时指定模型（如 `antigravity` 下的 `claude-opus-5-5` / `claude-sonnet-5-5`）时覆写 `target`，覆写前先查 `orchestrator_capabilities` 核实模型 slug 与 `thought_level`。
 2. T3 不强制执行角色文件的权限设置，只读和不委派靠契约文字约束。因此所有委派默认用 `isolation:"worktree"`（worktree 从父 commit 新建、不含未提交改动，审查和常规调查的对象应先提交）；仅当确需只读排查当前未提交改动时，才用 `isolation:"shared"` 并对比 `git status --short` 确认未新增脏改动。
-3. 委派返回后按 `check:` 行核对结果的 `providerInstanceId`、`model`（不带 `#`）和 `options`（opencode 为 `variant`，codex 为 `reasoningEffort`，antigravity 为 `thought_level`）；不一致就作废该次委派并报告。`executedModel` 只记录：`group/`、`auto/` 是路由模型，实际模型本来就会不同，不作为作废依据。
-4. 只读角色（explore、debugger、reviewer）的交付必须附工作区里 `git status --short` 的输出，且满足无新增改动；否则作废结果并报告。
-5. 角色文件缺失时 `role-payload` 会失败，此时按普通 `delegate_task` 委派，并在报告里说明。
-6. 跨 provider 前先用 `orchestrator_capabilities` 确认目标实例可用、模型和选项 id 存在。本机当前可用 `opencode`、`codex`、`antigravity`（`claudeAgent`、`pi` 等状态以能力检查为准）。`--provider codex` 去掉 `magpie/` 并映射 `reasoningEffort`；`--provider antigravity` 去掉 `antigravity/` 并映射 `thought_level`；其余 provider 没有核实过的映射，不要猜。
+3. 只读角色（explore、debugger、reviewer）的交付必须附工作区里 `git status --short` 的输出，且满足无新增改动；否则作废结果并报告。
+4. 角色文件缺失时 `role-payload` 会失败，此时按普通 `delegate_task` 委派，并在报告里说明。
+5. 跨 provider 前先用 `orchestrator_capabilities` 确认目标实例、模型与选项 id 存在（当前主用 `antigravity`、`thought_level`；备胎 `opencode`、`variant`），未核实的映射不要猜。
 
 ## 编排规则
 
@@ -47,11 +46,11 @@ disable-model-invocation: true
 2. 优先复用已有 Worker Thread 和已有 PR；新建前说明为什么不能复用。
 3. 独立编码任务必须用 `isolation:"worktree"`；长期 Worker 用它自带的 worktree。
 4. 委派契约：交付必须包含 commit SHA、PR 链接、可复现的测试命令与结果、剩余风险；涉及重构或性能优化的任务，还必须附改动前后的实测对比数据（耗时、内存、产物体积或 LOC）。缺任一项视为未完成。
-5. 补充要求、复审、修复一律走新的 `delegate_task`，不用 `t3_thread_send` 续旧委派。
+5. 同一 worktree/PR 的小修、补充或修 CI，可在上下文健康时复用原 Worker 续跑（如 `t3_thread_send`）；换方向、上下文污染或高风险独立盲审仍用全新隔离 `delegate_task`。
 6. 等完成通知，不轮询：delegate 跟 `next`，取消 delegate 用 `task_cancel`（不对 `childThreadId` 用 `t3_thread_interrupt`），CI 用 `ci_logs`，PR 用 `watch_pull_request`，后台命令用 `t3_background_wait`；禁止 sleep、Monitor、`gh --watch`。收尾 `unwatch_pull_request`。
 7. 代码只通过 Git 集成，不共享未提交的工作区修改。
 8. 独立 review 只用于高风险改动（钱、并发、鉴权、对外契约、破坏性迁移），一次 pass；盲审隔离——只给 `reviewer` 验收标准、基线行为和范围化 diff/commit，不粘贴实现者的自证笔记或辩解过程；findings 先自己复现验证再采信。
-9. CI 失败先定位原因，再交回原 Worker（新 delegate）或换人，不自己盲改。
+9. CI 失败先定位原因，再交回原 Worker 续修或换人，不自己盲改。
 10. CI 全绿且无阻塞 review 意见才合并；合并前确认分支已更新。
 11. 合并后判断关联 issue 能否关闭，并在 issue 留一条结果评论。
 12. 同一 issue 失败 2 次就停手，连同现状上报。

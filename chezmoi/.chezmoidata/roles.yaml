@@ -8,8 +8,8 @@
 roles:
   explore:
     description: Performs read-only codebase exploration and technical research.
-    model: magpie/auto/deepseek-v4.1-flash
-    effort: low
+    model: ""
+    effort: ""
     t3_role: research
     readonly: true
     opencode:
@@ -19,8 +19,8 @@ roles:
         - { action: subagent, resource: "*", effect: deny }
   debugger:
     description: Diagnoses unknown-cause bugs and identifies evidence-backed root causes.
-    model: magpie/group/gpt-6.2-sol
-    effort: high
+    model: ""
+    effort: ""
     t3_role: general
     readonly: true
     opencode:
@@ -30,8 +30,8 @@ roles:
         - { action: subagent, resource: "*", effect: deny }
   reviewer:
     description: Independently reviews code changes for correctness, regressions, and risks.
-    model: magpie/group/gpt-6.2-sol
-    effort: high
+    model: ""
+    effort: ""
     t3_role: review
     readonly: true
     opencode:
@@ -41,8 +41,8 @@ roles:
         - { action: subagent, resource: "*", effect: deny }
   pcm:
     description: Maintains durable project knowledge, architectural decisions, and lessons learned.
-    model: magpie/group/gpt-6.2-sol
-    effort: medium
+    model: ""
+    effort: ""
     t3_role: general
     readonly: false
     opencode:
