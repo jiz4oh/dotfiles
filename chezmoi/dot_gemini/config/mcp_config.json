@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "pinky": {
+      "args": [
+        "mcp"
+      ],
+      "command": "/opt/homebrew/bin/pinkyctl",
+      "disabled": false
+    }
+  }
+}
