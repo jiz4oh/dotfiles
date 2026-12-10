@@ -512,7 +512,7 @@ augroup vimrc
 
   " Make the yanked region apparent
   if has('nvim')
-    au TextYankPost * silent! lua vim.highlight.on_yank {on_visual=false}
+    au TextYankPost * silent! lua vim.hl.hl_op {on_visual=false}
   endif
   " Exit Vim if quickfix is the only window remaining in the only tab.
   autocmd WinEnter * if winnr('$') == 1 && &buftype == "quickfix"|q|endif

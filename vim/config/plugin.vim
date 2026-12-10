@@ -225,9 +225,7 @@ if !g:with_treesitter
   " endwise based on vim syntax group and is not compatible with nvim-treesitter 
   Plug 'tpope/vim-endwise'
 end
-Plug 'mg979/vim-visual-multi', {'branch': 'master'}
 Plug 'junegunn/vim-easy-align'
-Plug 'mbbill/undotree', { 'on': 'UndotreeToggle' }
 " Plug 'AndrewRadev/splitjoin.vim'
 " }}}
 
@@ -273,10 +271,8 @@ Plug 'ypcrts/securemodelines'
 if !has('nvim-0.10')
   Plug 'tyru/open-browser.vim'
 end
-Plug 'vim-utils/vim-man'
 Plug 'inkarkat/vim-ReplaceWithRegister'
 Plug 'tpope/vim-repeat'
-Plug 'markonm/traces.vim'
 " replace by which-key.nvim
 if !has('nvim-0.10')
   Plug 'junegunn/vim-peekaboo'
@@ -284,8 +280,6 @@ end
 Plug 'haya14busa/vim-asterisk'
 Plug 'troydm/zoomwintab.vim'
 
-"https://github.com/tmux-plugins/vim-tmux-focus-events?tab=readme-ov-file#tmux-focus-eventsvim
-Plug 'roxma/vim-tmux-clipboard'
 " }}}
 
 " ============================================================================

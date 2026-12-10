@@ -54,6 +54,7 @@ call SourceConfig('base')
 exec 'luafile ' . g:config_home . '/config/base.lua'
 call SourceConfig('plugin')
 silent! packadd nvim.difftool
+silent! packadd nvim.undotree
 
 " https://github.com/neovide/neovide/discussions/1220
 if exists('g:neovide')
