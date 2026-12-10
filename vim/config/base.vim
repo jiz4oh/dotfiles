@@ -774,13 +774,11 @@ endfunction
 
 " close window
 nnoremap <silent> q :quit<cr>
-" use Q to record macro instead of q
-noremap Q q
+" Keep Q / <C-l> native for Neovim 0.13 multicursor (follow/macro mapped to <leader>= / <leader>q).
 
 nnoremap <C-j> <C-W>j
 nnoremap <C-k> <C-W>k
 nnoremap <C-h> <C-W>h
-nnoremap <C-l> <C-W>l
 " fast window switching: ALT+SHIFT+HJKL
 noremap <m-H> <c-w>h
 noremap <m-L> <c-w>l
