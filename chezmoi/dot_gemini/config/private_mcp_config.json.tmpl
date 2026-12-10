@@ -23,7 +23,7 @@
 {{- if and $gscStat (eq $gscStat.type "file") (gt $gscStat.size 0) -}}
   {{- $_ := set $servers "gsc" (dict
     "command" (joinPath .chezmoi.homeDir ".local/share/mise/shims/uvx")
-    "args" (list "mcp-search-console")
+    "args" (list "--with" "pysocks" "mcp-search-console")
     "env" (dict
       "GSC_CREDENTIALS_PATH" $gscSaPath
       "GSC_SKIP_OAUTH" "true"
