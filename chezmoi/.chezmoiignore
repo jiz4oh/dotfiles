@@ -41,7 +41,6 @@ temp
 **/__pycache__
 
 {{- if ne .chezmoi.os "darwin" }}
-.gemini/config/mcp_config.json
 .agent-home/agent.sb
 bin/macos-askpass
 bin/new_wechat

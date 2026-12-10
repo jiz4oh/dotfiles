@@ -1,0 +1,34 @@
+{{- $servers := dict -}}
+{{- if eq .chezmoi.os "darwin" -}}
+  {{- $_ := set $servers "pinky" (dict
+    "command" "/opt/homebrew/bin/pinkyctl"
+    "args" (list "mcp")
+    "disabled" false
+  ) -}}
+{{- end -}}
+{{- $cfTokenPath := joinPath .chezmoi.homeDir ".secrets/mcp/cloudflare-readonly-token" -}}
+{{- $cfStat := stat $cfTokenPath -}}
+{{- if and $cfStat (eq $cfStat.type "file") (gt $cfStat.size 0) -}}
+  {{- $cfToken := include $cfTokenPath | trim -}}
+  {{- if $cfToken -}}
+    {{- $_ := set $servers "cloudflare" (dict
+      "serverUrl" "https://mcp.cloudflare.com/mcp"
+      "headers" (dict "Authorization" (printf "Bearer %s" $cfToken))
+      "disabled" false
+    ) -}}
+  {{- end -}}
+{{- end -}}
+{{- $gscSaPath := joinPath .chezmoi.homeDir ".secrets/mcp/gsc-readonly-sa.json" -}}
+{{- $gscStat := stat $gscSaPath -}}
+{{- if and $gscStat (eq $gscStat.type "file") (gt $gscStat.size 0) -}}
+  {{- $_ := set $servers "gsc" (dict
+    "command" (joinPath .chezmoi.homeDir ".local/share/mise/shims/uvx")
+    "args" (list "mcp-search-console")
+    "env" (dict
+      "GSC_CREDENTIALS_PATH" $gscSaPath
+      "GSC_SKIP_OAUTH" "true"
+    )
+    "disabled" false
+  ) -}}
+{{- end -}}
+{{- dict "mcpServers" $servers | toPrettyJson -}}

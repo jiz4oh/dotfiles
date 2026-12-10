@@ -1,16 +1,22 @@
 #!/usr/bin/env bash
-# Sync GitHub App and Agent Broker secrets from 1Password (`agents-secrets` vault)
-# into local chmod-600 files under ~/.agent-home and ~/.config/agent-broker.
+# Sync Agent secrets from 1Password (`agents-secrets` vault) into local chmod-600
+# files under ~/.agent-home and ~/.secrets/mcp:
+#   - GitHub App credentials -> ~/.agent-home/{github-app.pem,config.env}
+#   - Agent Broker client config -> ~/.agent-home/broker-client.env
+#   - MCP read-only credentials -> ~/.secrets/mcp/{cloudflare-readonly-token,gsc-readonly-sa.json}
 # Safe in non-interactive shells: skips when 1Password app would prompt for unlock,
-# and keeps existing local files unchanged on any read failure.
+# and keeps existing local files unchanged on any read failure or missing item.
 set -uo pipefail
 
 VAULT="${AGENT_SECRETS_VAULT:-agents-secrets}"
 APP_ITEM="${AGENT_GITHUB_APP_ITEM:-github-agent-app}"
 BROKER_ITEM="${AGENT_BROKER_ITEM:-agent-broker}"
+MCP_CF_ITEM="${AGENT_MCP_CLOUDFLARE_ITEM:-mcp-cloudflare-readonly}"
+MCP_GSC_ITEM="${AGENT_MCP_GSC_ITEM:-mcp-gsc-readonly-sa}"
 OP_TIMEOUT="${AGENT_AUTH_OP_TIMEOUT:-60}"
 AGENT_HOME="${AGENT_HOME:-$HOME/.agent-home}"
 BROKER_DIR="${AGENT_BROKER_DIR:-$HOME/.config/agent-broker}"
+MCP_SECRETS_DIR="${AGENT_MCP_SECRETS_DIR:-$HOME/.secrets/mcp}"
 
 log() { echo "[agent-auth-sync] $*"; }
 warn() { echo "[agent-auth-sync][warn] $*" >&2; }
@@ -94,5 +100,73 @@ if [ -n "$broker_url" ] || [ -n "$broker_secret" ]; then
   atomic_write_600 "$AGENT_HOME/broker-client.env" "${client_body}"$'\n'
   log "synced broker client config -> $AGENT_HOME/broker-client.env"
 fi
+
+# 3. Sync Cloudflare read-only MCP API token (API Credential item, field: credential)
+cf_token="$(op_read_optional "op://${VAULT}/${MCP_CF_ITEM}/credential")"
+if [ -n "$cf_token" ]; then
+  case "$cf_token" in
+    *$'\n'* | *$'\r'* | *$'\t'* )
+      warn "item op://${VAULT}/${MCP_CF_ITEM}/credential contains newline/tab; skipped Cloudflare MCP sync"
+      ;;
+    *)
+      cf_token="${cf_token#"${cf_token%%[![:space:]]*}"}"
+      cf_token="${cf_token%"${cf_token##*[![:space:]]}"}"
+      if [ -n "$cf_token" ]; then
+        atomic_write_600 "$MCP_SECRETS_DIR/cloudflare-readonly-token" "${cf_token}"$'\n'
+        log "synced Cloudflare read-only MCP token -> $MCP_SECRETS_DIR/cloudflare-readonly-token"
+      else
+        warn "item op://${VAULT}/${MCP_CF_ITEM}/credential is blank; skipped Cloudflare MCP sync"
+      fi
+      ;;
+  esac
+else
+  warn "item op://${VAULT}/${MCP_CF_ITEM}/credential not found or unreadable; skipped Cloudflare MCP sync (keeping existing file if any)"
+fi
+
+# 4. Sync GSC read-only Service Account JSON (Document item)
+sync_gsc_sa() {
+  local tmpdir tmpfile target_tmp
+  tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/agent-auth-sync-gsc.XXXXXX")" || {
+    warn "failed to create temp dir for GSC MCP sync; skipped"
+    return 0
+  }
+  chmod 700 "$tmpdir" 2>/dev/null || true
+  tmpfile="$tmpdir/gsc-readonly-sa.json"
+
+  if ! op_timeout document get "$MCP_GSC_ITEM" --vault "$VAULT" --out-file "$tmpfile" --file-mode 0600 --force; then
+    rm -rf "$tmpdir"
+    warn "document ${VAULT}/${MCP_GSC_ITEM} not found or unreadable; skipped GSC MCP sync (keeping existing file if any)"
+    return 0
+  fi
+
+  if [ ! -s "$tmpfile" ]; then
+    rm -rf "$tmpdir"
+    warn "document ${VAULT}/${MCP_GSC_ITEM} is empty; skipped GSC MCP sync"
+    return 0
+  fi
+
+  if command -v python3 >/dev/null 2>&1; then
+    if ! python3 -c 'import json, sys; d = json.load(open(sys.argv[1], encoding="utf-8")); assert isinstance(d, dict) and d.get("type") == "service_account" and d.get("client_email") and d.get("private_key")' "$tmpfile" 2>/dev/null; then
+      rm -rf "$tmpdir"
+      warn "document ${VAULT}/${MCP_GSC_ITEM} is not a valid GCP service_account JSON; skipped GSC MCP sync"
+      return 0
+    fi
+  fi
+
+  mkdir -p "$MCP_SECRETS_DIR"
+  chmod 700 "$MCP_SECRETS_DIR" 2>/dev/null || true
+  target_tmp="$(mktemp "$MCP_SECRETS_DIR/gsc-readonly-sa.json.XXXXXX")" || {
+    rm -rf "$tmpdir"
+    warn "failed to create target temp file for GSC MCP sync; skipped"
+    return 0
+  }
+  chmod 600 "$target_tmp"
+  cat "$tmpfile" > "$target_tmp"
+  mv "$target_tmp" "$MCP_SECRETS_DIR/gsc-readonly-sa.json"
+  rm -rf "$tmpdir"
+  log "synced GSC read-only SA JSON -> $MCP_SECRETS_DIR/gsc-readonly-sa.json"
+}
+
+sync_gsc_sa
 
 exit 0
