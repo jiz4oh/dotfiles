@@ -55,6 +55,9 @@ vi() {
   fi
 
   local editor="${EDITOR:-vim}"
+  if ! command -v "$editor" >/dev/null 2>&1 && command -v vi >/dev/null 2>&1; then
+    editor="vi"
+  fi
   if [ -n "${NVIM:-}" ] || [ -z "${SSH_CONNECTION:-}${SSH_CLIENT:-}${SSH_TTY:-}" ]; then
     command "$editor" "$@"
     return $?
