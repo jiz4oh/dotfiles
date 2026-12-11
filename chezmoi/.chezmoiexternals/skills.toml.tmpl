@@ -18,10 +18,36 @@
   clone.args = ["--filter=blob:none"]
   pull.args = ["--ff-only"]
   x.skills = [
+    "reframe=skills/reframe",
     "sharpen=skills/sharpen",
+    "how=skills/how",
+    "why=skills/why",
+    "blast-radius=skills/blast-radius",
+    "architect=skills/architect",
+    "interrogate=skills/interrogate",
+    "arena=skills/arena",
     "poteto-mode=skills/poteto-mode",
     "no-prose=skills/no-prose",
+    "benchmark-checklist=skills/benchmark-checklist",
+    "create-verification-skill=skills/create-verification-skill",
+    "maintain-verification-skill=skills/maintain-verification-skill",
   ]
+
+[".agents/skill-sources/Waza"]
+  type = "git-repo"
+  url = "https://github.com/tw93/Waza"
+  refreshPeriod = "72h"
+  clone.args = ["--filter=blob:none"]
+  pull.args = ["--ff-only"]
+  x.skills = [
+    "hunt=skills/hunt",
+    "ui=skills/ui",
+    "read=skills/read",
+    "think=skills/think",
+    "check=skills/check",
+    "learn=skills/learn",
+  ]
+  x.disable_model_invocation = ["hunt", "ui", "read", "think", "check", "learn"]
 
 [".agents/skill-sources/mattpocock"]
   type = "git-repo"
