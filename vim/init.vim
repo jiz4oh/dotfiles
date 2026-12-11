@@ -3,7 +3,7 @@ if get(g:, 'nvimrc_loaded', 0) != 0
 endif
 let g:nvimrc_loaded = 1
 
-let s:is_remote_ssh = has('nvim-0.13') && v:startreason ==# 'remote-ssh'
+let s:is_remote_ssh = (has('nvim-0.13') && v:startreason ==# 'remote-ssh') || $NVIM_APPNAME ==# 'nvim-remote'
 let s:fallback_config_home = fnamemodify(resolve(expand('<sfile>:p')), ':h')
 let s:config_home = ''
 

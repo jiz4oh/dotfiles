@@ -21,7 +21,8 @@ if vim.fn.has("nvim-0.11") == 1 then
   vim.o.winborder = "rounded"
 end
 
-local is_remote_ssh = vim.fn.has("nvim-0.13") == 1 and vim.v.startreason == "remote-ssh"
+local is_remote_ssh = (vim.fn.has("nvim-0.13") == 1 and vim.v.startreason == "remote-ssh")
+  or vim.env.NVIM_APPNAME == "nvim-remote"
 
 vim.F.is_ssh_session = function()
   return (vim.env.SSH_TTY ~= nil and vim.env.SSH_TTY ~= "")

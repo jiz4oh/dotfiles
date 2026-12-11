@@ -47,11 +47,61 @@ if [ -n "$WEZTERM_UNIX_SOCKET" ];then
 fi
 
 # software
-if [ $(command -v floaterm) ]; then
-  alias vi=floaterm
-else
-  alias vi=$EDITOR
-fi
+unalias vi 2>/dev/null
+vi() {
+  if command -v floaterm >/dev/null 2>&1; then
+    floaterm "$@"
+    return $?
+  fi
+
+  local editor="${EDITOR:-vim}"
+  if [ -n "${NVIM:-}" ] || [ -z "${SSH_CONNECTION:-}${SSH_CLIENT:-}${SSH_TTY:-}" ] || [ "$editor" != "nvim" ] || ! command -v nvim >/dev/null 2>&1; then
+    command "$editor" "$@"
+    return $?
+  fi
+
+  local appname="${NVIM_APPNAME:-}"
+  if [ -z "$appname" ] && [ -d "${XDG_CONFIG_HOME:-$HOME/.config}/nvim-remote" ]; then
+    appname="nvim-remote"
+  fi
+
+  if [ $# -eq 0 ] && [ -t 0 ] && [ -t 1 ]; then
+    local run_dir="${XDG_RUNTIME_DIR:-/tmp/nvim.${USER:-$(id -un)}}"
+    local live_sock="" pat sock candidates
+    if [ -d "$run_dir" ]; then
+      for pat in 'nvim-remote.*' 'nvim.*.0'; do
+        candidates=$(find "$run_dir" -maxdepth 2 -type s -name "$pat" -exec ls -1dt -- {} + 2>/dev/null)
+        [ -n "$candidates" ] || continue
+        while IFS= read -r sock; do
+          [ -S "$sock" ] || continue
+          if command nvim --clean --headless --server "$sock" --remote-expr '1' >/dev/null 2>&1 </dev/null; then
+            live_sock="$sock"
+            break
+          fi
+        done <<EOF
+$candidates
+EOF
+        [ -n "$live_sock" ] && break
+      done
+    fi
+    if [ -n "$live_sock" ]; then
+      command nvim --server "$live_sock" --remote-ui
+      return $?
+    fi
+    if [ -n "$appname" ]; then
+      NVIM_APPNAME="$appname" command nvim +"silent! detach!"
+    else
+      command nvim +"silent! detach!"
+    fi
+    return $?
+  fi
+
+  if [ -n "$appname" ]; then
+    NVIM_APPNAME="$appname" command nvim "$@"
+  else
+    command nvim "$@"
+  fi
+}
 if [ "$EDITOR" = "nvim" ];then
   alias vimdiff='nvim -d'
 fi

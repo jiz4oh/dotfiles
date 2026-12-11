@@ -53,7 +53,7 @@ let g:project_markers = [
 let g:is_iterm2 = 'iTerm.app' == $TERM_PROGRAM
 let g:apple_terminal = 'Apple_Terminal' == $TERM_PROGRAM
 
-let g:is_remote_ssh           = has('nvim-0.13') && v:startreason ==# 'remote-ssh'
+let g:is_remote_ssh           = (has('nvim-0.13') && v:startreason ==# 'remote-ssh') || $NVIM_APPNAME ==# 'nvim-remote'
 let g:enable_nerd_font        = g:is_mac_gui ||
       \g:is_iterm2 ||
       \'xterm-kitty' == $TERM ||
