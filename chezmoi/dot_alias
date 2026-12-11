@@ -55,7 +55,34 @@ vi() {
   fi
 
   local editor="${EDITOR:-vim}"
-  if [ -n "${NVIM:-}" ] || [ -z "${SSH_CONNECTION:-}${SSH_CLIENT:-}${SSH_TTY:-}" ] || [ "$editor" != "nvim" ] || ! command -v nvim >/dev/null 2>&1; then
+  if [ -n "${NVIM:-}" ] || [ -z "${SSH_CONNECTION:-}${SSH_CLIENT:-}${SSH_TTY:-}" ]; then
+    command "$editor" "$@"
+    return $?
+  fi
+
+  local nvim_bin=""
+  local remote_releases="${XDG_DATA_HOME:-$HOME/.local/share}/nvim-remote/releases"
+  if [ -d "$remote_releases" ]; then
+    local bin_candidates cand
+    bin_candidates=$(find "$remote_releases" -mindepth 3 -maxdepth 3 -name nvim -path '*/bin/nvim' 2>/dev/null)
+    if [ -n "$bin_candidates" ]; then
+      bin_candidates=$(printf '%s\n' "$bin_candidates" | sort -V -r 2>/dev/null || printf '%s\n' "$bin_candidates" | sort -r)
+      while IFS= read -r cand; do
+        if [ -x "$cand" ] && [ ! -d "$cand" ]; then
+          nvim_bin="$cand"
+          break
+        fi
+      done <<EOF
+$bin_candidates
+EOF
+    fi
+  fi
+
+  if [ -z "$nvim_bin" ] && [ "$editor" = "nvim" ] && command -v nvim >/dev/null 2>&1; then
+    nvim_bin="nvim"
+  fi
+
+  if [ -z "$nvim_bin" ]; then
     command "$editor" "$@"
     return $?
   fi
@@ -74,7 +101,7 @@ vi() {
         [ -n "$candidates" ] || continue
         while IFS= read -r sock; do
           [ -S "$sock" ] || continue
-          if command nvim --clean --headless --server "$sock" --remote-expr '1' >/dev/null 2>&1 </dev/null; then
+          if command "$nvim_bin" --clean --headless --server "$sock" --remote-expr '1' >/dev/null 2>&1 </dev/null; then
             live_sock="$sock"
             break
           fi
@@ -85,21 +112,21 @@ EOF
       done
     fi
     if [ -n "$live_sock" ]; then
-      command nvim --server "$live_sock" --remote-ui
+      command "$nvim_bin" --server "$live_sock" --remote-ui
       return $?
     fi
     if [ -n "$appname" ]; then
-      NVIM_APPNAME="$appname" command nvim +"silent! detach!"
+      NVIM_APPNAME="$appname" command "$nvim_bin" +"silent! detach!"
     else
-      command nvim +"silent! detach!"
+      command "$nvim_bin" +"silent! detach!"
     fi
     return $?
   fi
 
   if [ -n "$appname" ]; then
-    NVIM_APPNAME="$appname" command nvim "$@"
+    NVIM_APPNAME="$appname" command "$nvim_bin" "$@"
   else
-    command nvim "$@"
+    command "$nvim_bin" "$@"
   fi
 }
 if [ "$EDITOR" = "nvim" ];then
