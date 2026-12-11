@@ -8,7 +8,9 @@
 {{- else }}
 bat = "latest"
 "github:sharkdp/fd" = "latest"
+{{- if $features.devTools }}
 neovim = "latest"
+{{- end }}
 rg = "latest"
 usage = "latest"
 zoxide = "latest"

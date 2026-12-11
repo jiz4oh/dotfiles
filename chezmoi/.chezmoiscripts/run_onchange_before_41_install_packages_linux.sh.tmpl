@@ -31,7 +31,7 @@ case " $DISTRO_ID $DISTRO_LIKE " in
     $SUDO apt-get update -y
     $SUDO apt-get install -y --no-install-recommends \
 {{- range .packages.linux.apt.common }}
-{{- if or $features.devTools (ne . "pre-commit") }}
+{{- if or $features.devTools (not (has . (list "pre-commit" "neovim"))) }}
       {{ . | quote }} \
 {{- end }}
 {{- end }}
@@ -120,7 +120,7 @@ case " $DISTRO_ID $DISTRO_LIKE " in
     # 只安装缺失的包：全部已装时不调用 sudo，避免无密码 sudo 的环境里 apply 中断。
     arch_pkgs=(
 {{- range .packages.linux.arch }}
-{{- if or $features.devTools (not (has . (list "pre-commit" "ctags"))) }}
+{{- if or $features.devTools (not (has . (list "pre-commit" "ctags" "neovim"))) }}
       {{ . | quote }}
 {{- end }}
 {{- end }}
