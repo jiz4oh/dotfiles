@@ -66,7 +66,7 @@ return {
     -- will happen on startup. You can use :MasonToolsInstall or
     -- :MasonToolsUpdate to install tools and check for updates.
     -- Default: true
-    run_on_start = true,
+    run_on_start = not (vim.fn.has("nvim-0.13") == 1 and vim.v.startreason == "remote-ssh"),
 
     -- set a delay (in ms) before the installation starts. This is only
     -- effective if run_on_start is set to true.

@@ -3,17 +3,18 @@ if get(g:, 'nvimrc_loaded', 0) != 0
 endif
 let g:nvimrc_loaded = 1
 
+let s:is_remote_ssh = has('nvim-0.13') && v:startreason ==# 'remote-ssh'
 let s:fallback_config_home = fnamemodify(resolve(expand('<sfile>:p')), ':h')
 let s:config_home = ''
 
-if exists('$_DOTFILES_PATH')
+if !s:is_remote_ssh && exists('$_DOTFILES_PATH')
   let s:from_env = $_DOTFILES_PATH . '/vim'
   if filereadable(s:from_env . '/config.vim')
     let s:config_home = s:from_env
   endif
 endif
 
-if empty(s:config_home) && filereadable($HOME . '/.mydotfile')
+if !s:is_remote_ssh && empty(s:config_home) && filereadable($HOME . '/.mydotfile')
   let s:from_mydotfile = trim(join(readfile($HOME . '/.mydotfile'), "\n")) . '/vim'
   if filereadable(s:from_mydotfile . '/config.vim')
     let s:config_home = s:from_mydotfile
@@ -24,9 +25,17 @@ if empty(s:config_home)
   let s:config_home = s:fallback_config_home
 endif
 
+if s:is_remote_ssh
+  for s:extra_bin in [expand('~/.local/share/mise/shims'), expand('~/.local/bin')]
+    if isdirectory(s:extra_bin) && index(split($PATH, ':'), s:extra_bin) < 0
+      let $PATH = s:extra_bin . ':' . $PATH
+    endif
+  endfor
+endif
+
 let g:config_home = s:config_home
 
-let g:plug_home = g:config_home . '/bundle'
+let g:plug_home = stdpath('data') . '/lazy/bundle'
 
 if index(split(&runtimepath, ','), g:config_home) < 0
   let &runtimepath = g:config_home . ',' . &runtimepath

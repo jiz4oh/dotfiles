@@ -53,12 +53,14 @@ let g:project_markers = [
 let g:is_iterm2 = 'iTerm.app' == $TERM_PROGRAM
 let g:apple_terminal = 'Apple_Terminal' == $TERM_PROGRAM
 
-let g:enable_nerd_font        = g:is_mac_gui || 
+let g:is_remote_ssh           = has('nvim-0.13') && v:startreason ==# 'remote-ssh'
+let g:enable_nerd_font        = g:is_mac_gui ||
       \g:is_iterm2 ||
       \'xterm-kitty' == $TERM ||
       \exists('$KITTY_WINDOW_ID') ||
-      \exists('$WEZTERM_UNIX_SOCKET')
-let g:as_ide                  = g:is_win || g:is_darwin || g:has_linux_desktop
+      \exists('$WEZTERM_UNIX_SOCKET') ||
+      \g:is_remote_ssh
+let g:as_ide                  = g:is_win || g:is_darwin || g:has_linux_desktop || g:is_remote_ssh
 
 " https://github.com/kovidgoyal/kitty/issues/957
 let g:alt_compatible = 'xterm-kitty' == $TERM || exists('$KITTY_WINDOW_ID')

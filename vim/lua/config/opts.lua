@@ -21,10 +21,23 @@ if vim.fn.has("nvim-0.11") == 1 then
   vim.o.winborder = "rounded"
 end
 
+local is_remote_ssh = vim.fn.has("nvim-0.13") == 1 and vim.v.startreason == "remote-ssh"
+
 vim.F.is_ssh_session = function()
   return (vim.env.SSH_TTY ~= nil and vim.env.SSH_TTY ~= "")
     or (vim.env.SSH_CONNECTION ~= nil and vim.env.SSH_CONNECTION ~= "")
     or (vim.env.SSH_CLIENT ~= nil and vim.env.SSH_CLIENT ~= "")
+    or is_remote_ssh
+end
+
+if is_remote_ssh then
+  pcall(vim.cmd, "silent! detach!")
+  vim.api.nvim_create_autocmd("UIEnter", {
+    group = vim.api.nvim_create_augroup("remote_ssh_detachable", { clear = true }),
+    callback = function()
+      pcall(vim.cmd, "silent! detach!")
+    end,
+  })
 end
 
 vim.F.has_words_before = function()

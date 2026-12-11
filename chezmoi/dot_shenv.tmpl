@@ -20,7 +20,13 @@ else
   export _DOTFILES_PATH="$HOME"
 fi
 
-export FZF_BASE=$_DOTFILES_PATH/vim/bundle/fzf
+_nvim_data_home="${XDG_DATA_HOME:-$HOME/.local/share}/nvim"
+if [ -d "$_nvim_data_home/lazy/bundle/fzf" ]; then
+  export FZF_BASE="$_nvim_data_home/lazy/bundle/fzf"
+else
+  export FZF_BASE="$_DOTFILES_PATH/vim/bundle/fzf"
+fi
+unset _nvim_data_home
 
 # export OPENAI_BASE_URL="http://ai.brill-ling.ts.net/v1"
 # # fallback compibility
