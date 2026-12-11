@@ -27,7 +27,13 @@ local symlinks (or managed manual-only wrappers) under:
 
 x.skills entries use the form:
   <skill-name>=<relative-path>  link one skill explicitly
-  *=<relative-directory>        discover immediate child directories that contain SKILL.md
+  *=<relative-directory>        recursively discover directories containing SKILL.md
+                                and project them flatly under $HOME/.agents/skills
+                                (skips hidden dirs, node_modules, __pycache__; stops
+                                descending into a directory once SKILL.md is found)
+
+Duplicate skill names resolving to different paths fail fast with an error
+before any local links are modified.
 
 x.disable_model_invocation entries list skill names whose local entrypoint
 should be materialized as a managed wrapper directory with
@@ -56,14 +62,17 @@ warn() {
   echo "warn: $*" >&2
 }
 
-mkdir -p "$LOCAL_SKILLS_DIR"
-
 created=0
 updated=0
 unchanged=0
 warnings=0
+conflicts=0
 declared_names=()
 manual_names=()
+queued_source_ids=()
+queued_skill_names=()
+queued_source_subdirs=()
+queued_target_paths=()
 skill_rows_file="$(mktemp)"
 skills_config_file="$(mktemp)"
 trap 'rm -f "$skill_rows_file" "$skills_config_file"' EXIT
@@ -383,36 +392,6 @@ sync_skill() {
   local source_base
   local source_path
 
-  case "$source_id" in
-    "" | */* | .* | *".."* )
-      warn "skip skill '$skill_name': unsafe source id '$source_id'"
-      warnings=$((warnings + 1))
-      return
-      ;;
-  esac
-
-  case "$skill_name" in
-    */* | .* | *".."* )
-      warn "skip unsafe skill name '$skill_name'"
-      warnings=$((warnings + 1))
-      return
-      ;;
-  esac
-
-  case "$source_subdir" in
-    "" | /* | *".."* )
-      warn "skip unsafe source subdir '$source_subdir' for skill '$skill_name'"
-      warnings=$((warnings + 1))
-      return
-      ;;
-  esac
-
-  if is_declared "$skill_name"; then
-    warn "skip duplicate skill name '$skill_name'"
-    warnings=$((warnings + 1))
-    return
-  fi
-
   target_path="../skill-sources/$source_id"
   if [ "$source_subdir" != "." ]; then
     target_path="$target_path/$source_subdir"
@@ -472,6 +451,131 @@ sync_skill() {
   created=$((created + 1))
 }
 
+normalize_relpath() {
+  local p="$1"
+  while [ "$p" != "/" ] && [ "${p%/}" != "$p" ]; do
+    p="${p%/}"
+  done
+  while [ "${p#./}" != "$p" ]; do
+    p="${p#./}"
+  done
+  if [ -z "$p" ]; then
+    p="."
+  fi
+  printf '%s' "$p"
+}
+
+source_display_path() {
+  local source_id="$1"
+  local source_subdir="$2"
+  if [ "$source_subdir" = "." ]; then
+    printf '%s' "$HOME/.agents/skill-sources/$source_id"
+  else
+    printf '%s' "$HOME/.agents/skill-sources/$source_id/$source_subdir"
+  fi
+}
+
+queue_skill() {
+  local source_id="$1"
+  local skill_name="$2"
+  local source_subdir="$3"
+  local target_path
+  local idx=0
+  local count="${#queued_skill_names[@]}"
+  local existing_path
+  local current_path
+
+  case "$source_id" in
+    "" | */* | .* | *".."* )
+      warn "skip skill '$skill_name': unsafe source id '$source_id'"
+      warnings=$((warnings + 1))
+      return
+      ;;
+  esac
+
+  case "$skill_name" in
+    "" | */* | .* | *".."* )
+      warn "skip unsafe skill name '$skill_name'"
+      warnings=$((warnings + 1))
+      return
+      ;;
+  esac
+
+  case "$source_subdir" in
+    "" | /* | *".."* )
+      warn "skip unsafe source subdir '$source_subdir' for skill '$skill_name'"
+      warnings=$((warnings + 1))
+      return
+      ;;
+  esac
+
+  source_subdir="$(normalize_relpath "$source_subdir")"
+  target_path="../skill-sources/$source_id"
+  if [ "$source_subdir" != "." ]; then
+    target_path="$target_path/$source_subdir"
+  fi
+
+  while [ "$idx" -lt "$count" ]; do
+    if [ "${queued_skill_names[$idx]}" = "$skill_name" ]; then
+      if [ "${queued_target_paths[$idx]}" != "$target_path" ]; then
+        existing_path="$(source_display_path "${queued_source_ids[$idx]}" "${queued_source_subdirs[$idx]}")"
+        current_path="$(source_display_path "$source_id" "$source_subdir")"
+        echo "error: duplicate skill name '$skill_name': '$existing_path' conflicts with '$current_path'" >&2
+        conflicts=$((conflicts + 1))
+      else
+        warn "skip duplicate skill name '$skill_name' (same target '$target_path')"
+        warnings=$((warnings + 1))
+      fi
+      return
+    fi
+    idx=$((idx + 1))
+  done
+
+  queued_source_ids+=("$source_id")
+  queued_skill_names+=("$skill_name")
+  queued_source_subdirs+=("$source_subdir")
+  queued_target_paths+=("$target_path")
+}
+
+discover_skills_recursive() {
+  local source_id="$1"
+  local dir_abs="$2"
+  local rel_prefix="$3"
+  local depth="$4"
+  local max_depth=16
+  local LC_ALL=C
+  local child
+  local child_name
+  local child_rel
+
+  if [ "$depth" -gt "$max_depth" ]; then
+    warn "skip skill discovery beyond max depth ($max_depth): '$dir_abs'"
+    warnings=$((warnings + 1))
+    return
+  fi
+
+  for child in "$dir_abs"/*; do
+    [ -d "$child" ] && [ ! -L "$child" ] || continue
+    child_name="${child##*/}"
+    case "$child_name" in
+      .* | node_modules | __pycache__ ) continue ;;
+    esac
+
+    if [ "$rel_prefix" = "." ]; then
+      child_rel="$child_name"
+    else
+      child_rel="$rel_prefix/$child_name"
+    fi
+
+    if [ -f "$child/SKILL.md" ]; then
+      queue_skill "$source_id" "$child_name" "$child_rel"
+      continue
+    fi
+
+    discover_skills_recursive "$source_id" "$child" "$child_rel" "$((depth + 1))"
+  done
+}
+
 while IFS=$'\t' read -r row_type field1 field2 field3; do
   if [ "${row_type:-}" = "warn" ]; then
     warn "$field1"
@@ -500,6 +604,7 @@ while IFS=$'\t' read -r row_type field1 field2 field3; do
         ;;
     esac
 
+    source_subdir="$(normalize_relpath "$source_subdir")"
     if [ "$source_subdir" != "." ]; then
       source_root="$source_root/$source_subdir"
     fi
@@ -510,17 +615,7 @@ while IFS=$'\t' read -r row_type field1 field2 field3; do
       continue
     fi
 
-    for skill_path in "$source_root"/*; do
-      [ -d "$skill_path" ] || continue
-      [ -f "$skill_path/SKILL.md" ] || continue
-
-      skill_name="${skill_path##*/}"
-      discovered_subdir="${skill_name}"
-      if [ "$source_subdir" != "." ]; then
-        discovered_subdir="$source_subdir/$skill_name"
-      fi
-      sync_skill "$source_id" "$skill_name" "$discovered_subdir"
-    done
+    discover_skills_recursive "$source_id" "$source_root" "$source_subdir" 1
     continue
   fi
 
@@ -534,8 +629,22 @@ while IFS=$'\t' read -r row_type field1 field2 field3; do
   [ -z "${skill_name:-}" ] && continue
   [ -z "${source_subdir:-}" ] && continue
 
-  sync_skill "$source_id" "$skill_name" "$source_subdir"
+  queue_skill "$source_id" "$skill_name" "$source_subdir"
 done < "$skill_rows_file"
+
+if [ "$conflicts" -gt 0 ]; then
+  echo "error: aborting skills sync due to $conflicts duplicate skill name conflict(s)" >&2
+  exit 1
+fi
+
+mkdir -p "$LOCAL_SKILLS_DIR"
+
+idx=0
+queued_count="${#queued_skill_names[@]}"
+while [ "$idx" -lt "$queued_count" ]; do
+  sync_skill "${queued_source_ids[$idx]}" "${queued_skill_names[$idx]}" "${queued_source_subdirs[$idx]}"
+  idx=$((idx + 1))
+done
 
 for entry_path in "$LOCAL_SKILLS_DIR"/*; do
   [ -e "$entry_path" ] || [ -L "$entry_path" ] || continue
@@ -558,15 +667,7 @@ for entry_path in "$LOCAL_SKILLS_DIR"/*; do
 
   skill_name="${entry_path##*/}"
 
-  declared=0
-  for known_name in "${declared_names[@]}"; do
-    if [ "$known_name" = "$skill_name" ]; then
-      declared=1
-      break
-    fi
-  done
-
-  if [ "$declared" -eq 1 ]; then
+  if is_declared "$skill_name"; then
     continue
   fi
 

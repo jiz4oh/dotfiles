@@ -38,8 +38,9 @@ pull.args = ["--ff-only"]
 x.skills = ["skill-name=path/to/skill"]
 ```
 
-`x.skills` 支持 `name=relative/path`；需要发现一个目录下的直接子 skill
-时才使用 `*=relative/directory`。不要把 plugin marketplace 或
+`x.skills` 支持 `name=relative/path`；需要递归发现一个目录下（含分类子目录）的
+skill 并扁平软链投影到 `~/.agents/skills/<skill-name>` 时使用 `*=relative/directory`
+（跳过隐藏目录、`node_modules`、`__pycache__`，命中 `SKILL.md` 即停止下钻，重名指向不同路径时报错退出）。不要把 plugin marketplace 或
 `plugin.json` 自动发现逻辑塞进 `install_skills`。
 
 ## 添加原生 plugin
