@@ -125,6 +125,17 @@
     "ast-grep-outline=ast-grep/skills/outline",
   ]
 
+[".agents/skill-sources/ibelick"]
+  type = "git-repo"
+  url = "https://github.com/ibelick/skills"
+  refreshPeriod = "72h"
+  clone.args = ["--filter=blob:none"]
+  pull.args = ["--ff-only"]
+  x.skills = [
+    "extract-taste=skills/extract-taste",
+  ]
+  x.disable_model_invocation = ["extract-taste"]
+
 [".agents/skill-sources/private-skills"]
   type = "git-repo"
   url = "https://github.com/jiz4oh/private-skills.git"
