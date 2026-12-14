@@ -43,6 +43,11 @@ fi
 rsync -a --delete \
   --exclude '.git/' \
   --exclude 'sync/' \
+  --exclude 'build/' \
+  --exclude 'installation.yaml' \
+  --exclude 'user.yaml' \
+  --exclude '*.userdb/' \
+  --exclude '*.userdb.txt' \
   "$UPSTREAM_DIR/" "$RIME_DIR/"
 
 mkdir -p "$RIME_DIR/opencc"
