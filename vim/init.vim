@@ -35,7 +35,8 @@ endif
 
 let g:config_home = s:config_home
 
-let g:plug_home = stdpath('data') . '/lazy/bundle'
+let s:shared_nvim_data = empty($XDG_DATA_HOME) ? expand('~/.local/share/nvim') : ($XDG_DATA_HOME . '/nvim')
+let g:plug_home = s:shared_nvim_data . '/lazy/bundle'
 
 if index(split(&runtimepath, ','), g:config_home) < 0
   let &runtimepath = g:config_home . ',' . &runtimepath

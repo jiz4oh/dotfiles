@@ -1,4 +1,5 @@
-local lazypath = vim.fn.stdpath("data") .. "/lazy/lazy.nvim"
+local shared_nvim_data = (vim.env.XDG_DATA_HOME and vim.env.XDG_DATA_HOME ~= "" and vim.env.XDG_DATA_HOME or vim.fn.expand("~/.local/share")) .. "/nvim"
+local lazypath = shared_nvim_data .. "/lazy/lazy.nvim"
 
 if not (vim.uv or vim.loop).fs_stat(lazypath) then
   local lazyrepo = "https://github.com/folke/lazy.nvim.git"
@@ -31,7 +32,7 @@ local firenvim_plugins = {
 
 ---@type LazyConfig
 require("lazy").setup({
-  root = vim.g["plug_home"] or (vim.fn.stdpath("data") .. "/lazy/bundle"),
+  root = vim.g["plug_home"] or (shared_nvim_data .. "/lazy/bundle"),
   lockfile = (vim.g.config_home or vim.fn.stdpath("config")) .. "/lazy-lock.json",
   ---@type LazySpec[]
   spec = {
