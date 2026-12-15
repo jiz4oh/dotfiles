@@ -7,6 +7,8 @@ Usage:
   cf-dns list <zone-name-or-id>
   cf-dns upsert <zone-name-or-id> <type> <name> <content> [--proxied=true|false] [--ttl=1]
   cf-dns delete <zone-name-or-id> <record-id>
+  cf-dns pages-create-git --project=<name> --owner=<owner> --repo=<repo> --branch=<branch> --root-dir=<dir> --build-cmd=<cmd> --out-dir=<dir> --site-url-env=<env> --site-url=<url>
+  cf-dns pages-add-domain --project=<name> --domain=<domain>
 """
 
 from __future__ import annotations
@@ -23,26 +25,37 @@ API_BASE = "https://api.cloudflare.com/client/v4"
 HEX32_RE = re.compile(r"^[0-9a-f]{32}$")
 
 
-def cf_api(method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+def cf_api(
+    method: str,
+    path: str,
+    body: dict[str, Any] | None = None,
+    form: dict[str, str] | None = None,
+    max_time: int = 20,
+) -> dict[str, Any]:
     token = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
     if not token:
         raise RuntimeError("CLOUDFLARE_API_TOKEN is not set")
+    if body is not None and form is not None:
+        raise ValueError("cf_api accepts either body or form, not both")
     cmd = [
         "curl",
         "-sS",
         "--max-time",
-        "20",
+        str(max_time),
         "-X",
         method,
         "-H",
         f"Authorization: Bearer {token}",
-        "-H",
-        "Content-Type: application/json",
     ]
     payload: bytes | None = None
-    if body is not None:
-        cmd.extend(["--data-binary", "@-"])
-        payload = json.dumps(body).encode("utf-8")
+    if form is not None:
+        for k, v in form.items():
+            cmd.extend(["--form-string", f"{k}={v}"])
+    else:
+        cmd.extend(["-H", "Content-Type: application/json"])
+        if body is not None:
+            cmd.extend(["--data-binary", "@-"])
+            payload = json.dumps(body).encode("utf-8")
     cmd.append(f"{API_BASE}{path}")
     proc = subprocess.run(cmd, input=payload, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
     if proc.returncode != 0:
@@ -243,9 +256,155 @@ def cmd_domain_register(args: list[str]) -> int:
     return 0
 
 
+def _parse_kv_flags(args: list[str], required: tuple[str, ...]) -> dict[str, str]:
+    parsed: dict[str, str] = {}
+    allowed = set(required)
+    for opt in args:
+        if not opt.startswith("--") or "=" not in opt:
+            raise ValueError(f"Expected --key=value option, got: {opt}")
+        k, v = opt[2:].split("=", 1)
+        if k not in allowed:
+            raise ValueError(f"Unknown option: --{k}")
+        if k in parsed:
+            raise ValueError(f"Duplicate option: --{k}")
+        parsed[k] = v
+    missing = [k for k in required if k not in parsed or not parsed[k].strip()]
+    if missing:
+        raise ValueError(f"Missing required option(s): {', '.join('--' + k for k in missing)}")
+    return parsed
+
+
+def cmd_pages_create_git(args: list[str]) -> int:
+    opts = _parse_kv_flags(
+        args,
+        (
+            "project",
+            "owner",
+            "repo",
+            "branch",
+            "root-dir",
+            "build-cmd",
+            "out-dir",
+            "site-url-env",
+            "site-url",
+        ),
+    )
+    project = opts["project"].strip()
+    owner = opts["owner"].strip()
+    repo = opts["repo"].strip()
+    branch = opts["branch"].strip()
+    root_dir = opts["root-dir"].strip().lstrip("/")
+    build_cmd = opts["build-cmd"].strip()
+    out_dir = opts["out-dir"].strip()
+    site_url_env = opts["site-url-env"].strip()
+    site_url = opts["site-url"].strip()
+
+    if ".." in root_dir.split("/") or ".." in out_dir.split("/"):
+        raise ValueError("Path traversal ('..') is not allowed in root-dir or out-dir")
+
+    aid = _require_account_id()
+    env_vars: dict[str, dict[str, str]] = {
+        "NODE_VERSION": {"type": "plain_text", "value": "24"},
+        site_url_env: {"type": "plain_text", "value": site_url},
+    }
+    body: dict[str, Any] = {
+        "name": project,
+        "production_branch": branch,
+        "build_config": {
+            "build_command": build_cmd,
+            "destination_dir": out_dir,
+            "root_dir": root_dir,
+        },
+        "source": {
+            "type": "github",
+            "config": {
+                "owner": owner,
+                "repo_name": repo,
+                "production_branch": branch,
+                "pr_comments_enabled": True,
+                "deployments_enabled": True,
+                "production_deployments_enabled": True,
+                "preview_deployment_setting": "all",
+            },
+        },
+        "deployment_configs": {
+            "production": {"env_vars": env_vars},
+            "preview": {"env_vars": env_vars},
+        },
+    }
+
+    resp = cf_api("POST", f"/accounts/{aid}/pages/projects", body=body, max_time=30)
+    result = resp.get("result") or {}
+
+    initial_deployment: dict[str, Any] | None = None
+    triggered_initial = False
+    if not result.get("latest_deployment"):
+        try:
+            dep_resp = cf_api(
+                "POST",
+                f"/accounts/{aid}/pages/projects/{urllib.parse.quote(project, safe='')}/deployments",
+                form={"branch": branch},
+                max_time=30,
+            )
+            initial_deployment = dep_resp.get("result")
+            triggered_initial = True
+        except Exception as exc:
+            raise RuntimeError(
+                f"Pages project '{project}' was created, but triggering initial deployment failed: {exc}"
+            ) from exc
+
+    print(
+        json.dumps(
+            {
+                "created": True,
+                "project": {
+                    "name": result.get("name"),
+                    "subdomain": result.get("subdomain"),
+                    "production_branch": result.get("production_branch"),
+                    "build_config": result.get("build_config"),
+                    "domains": result.get("domains"),
+                    "latest_deployment": result.get("latest_deployment"),
+                },
+                "triggered_initial_deployment": triggered_initial,
+                "initial_deployment": initial_deployment,
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+    )
+    return 0
+
+
+def cmd_pages_add_domain(args: list[str]) -> int:
+    opts = _parse_kv_flags(args, ("project", "domain"))
+    project = opts["project"].strip()
+    domain = opts["domain"].strip().lower()
+    aid = _require_account_id()
+    resp = cf_api(
+        "POST",
+        f"/accounts/{aid}/pages/projects/{urllib.parse.quote(project, safe='')}/domains",
+        body={"name": domain},
+        max_time=30,
+    )
+    print(
+        json.dumps(
+            {
+                "project": project,
+                "domain": domain,
+                "result": resp.get("result"),
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+    )
+    return 0
+
+
 def main(argv: list[str]) -> int:
     if not argv:
-        sys.stderr.write("Usage: cf-dns <zones|list|upsert|delete|domain-search|domain-check|domain-register> ...\n")
+        sys.stderr.write(
+            "Usage: cf-dns <zones|list|upsert|delete|domain-search|domain-check|domain-register|pages-create-git|pages-add-domain> ...\n"
+        )
         return 2
     sub = argv[0]
     if sub == "zones":
@@ -262,6 +421,10 @@ def main(argv: list[str]) -> int:
         return cmd_domain_check(argv[1])
     if sub == "domain-register":
         return cmd_domain_register(argv[1:])
+    if sub == "pages-create-git":
+        return cmd_pages_create_git(argv[1:])
+    if sub == "pages-add-domain":
+        return cmd_pages_add_domain(argv[1:])
     sys.stderr.write(f"Invalid arguments for cf-dns {sub}\n")
     return 2
 
