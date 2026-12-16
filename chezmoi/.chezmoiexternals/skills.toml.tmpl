@@ -143,4 +143,16 @@
   clone.args = ["--filter=blob:none"]
   pull.args = ["--ff-only"]
   x.skills = ["*=skills"]
+{{- if eq .chezmoi.os "darwin" }}
+
+[".agents/skill-sources/ego-lite"]
+  type = "git-repo"
+  url = "https://github.com/citrolabs/ego-lite"
+  refreshPeriod = "72h"
+  clone.args = ["--filter=blob:none"]
+  pull.args = ["--ff-only"]
+  x.skills = [
+    "ego-browser=skills/ego-browser",
+  ]
+{{- end }}
 {{- end }}

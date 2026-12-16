@@ -12,7 +12,7 @@ rm -rf "$APP_DIR"
 
 osacompile -o "$APP_DIR" \
   -e 'try' \
-  -e '  do shell script "PATH=\"$HOME/bin:$HOME/.local/share/mise/shims:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin\" \"$HOME/bin/open-t3\""' \
+  -e '  do shell script "PATH=\"$HOME/bin:$HOME/.local/bin:$HOME/.local/share/mise/shims:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin\" \"$HOME/bin/open-t3\""' \
   -e 'on error errMsg' \
   -e '  display alert "T3 Agent 启动失败" message errMsg as critical' \
   -e 'end try'
