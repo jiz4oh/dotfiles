@@ -234,6 +234,62 @@
         "domain": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z]{2,24})+$"
       },
       "argv": ["gsc-cli", "verify-and-add", "{domain}"]
+    },
+    "ha-ping": {
+      "description": "只读检查 Home Assistant API 连通性、版本、运行状态与组件数（免 TG 审批）",
+      "auto_approve": true,
+      "params": {},
+      "argv": ["ha-cli", "ping"]
+    },
+    "ha-updates": {
+      "description": "只读列出 Home Assistant 所有 update.* 实体及可用更新（免 TG 审批）",
+      "auto_approve": true,
+      "params": {},
+      "argv": ["ha-cli", "updates"]
+    },
+    "ha-states": {
+      "description": "只读按前缀列出 Home Assistant 实体状态（免 TG 审批）",
+      "auto_approve": true,
+      "params": {
+        "prefix": "^[a-z0-9_.]{1,64}$"
+      },
+      "argv": ["ha-cli", "states", "{prefix}"]
+    },
+    "ha-state": {
+      "description": "只读查看单个 Home Assistant 实体脱敏详情（免 TG 审批）",
+      "auto_approve": true,
+      "params": {
+        "entity_id": "^[a-z0-9_]+\\.[a-z0-9_]+$"
+      },
+      "argv": ["ha-cli", "state", "{entity_id}"]
+    },
+    "ha-log-errors": {
+      "description": "只读查看 Home Assistant 最近 N 行脱敏错误日志（免 TG 审批）",
+      "auto_approve": true,
+      "params": {
+        "tail": "^[1-9][0-9]{0,2}$"
+      },
+      "argv": ["ha-cli", "log-errors", "--tail={tail}"]
+    },
+    "ha-check-config": {
+      "description": "只读校验 Home Assistant 配置合法性（免 TG 审批）",
+      "auto_approve": true,
+      "params": {},
+      "argv": ["ha-cli", "check-config"]
+    },
+    "ha-update-install": {
+      "description": "触发指定 Home Assistant update.* 实体安装更新（需 TG 审批）",
+      "auto_approve": false,
+      "params": {
+        "entity_id": "^update\\.[a-z0-9_]+$"
+      },
+      "argv": ["ha-cli", "update-install", "{entity_id}"]
+    },
+    "ha-restart": {
+      "description": "先校验配置通过后重启 Home Assistant（需 TG 审批）",
+      "auto_approve": false,
+      "params": {},
+      "argv": ["ha-cli", "restart"]
     }
   }
 }

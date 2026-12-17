@@ -1,0 +1,288 @@
+#!/usr/bin/env bash
+# Sync Agent Broker SERVER secrets from 1Password (`agents-secrets` vault:
+# `agent-broker` + optional `broker-cloudflare`) into root/auth-broker isolated
+# `/etc/agent-broker/config.env` (0600 auth-broker:auth-broker), and keep
+# `~/.agent-home/broker-client.env` (client URL + shared secret only) in sync.
+#
+# Run manually by the owner (NOT by coding agents):
+#   agent-broker-sync              # sync config.env + broker-client.env, restart & verify
+#   agent-broker-sync --dry-run    # check 1Password fields (names only, never prints values)
+#   agent-broker-sync --no-restart # write files without restarting agent-broker.service
+#
+# Fail-closed: if 1Password is unavailable or any required field (tg_bot_token,
+# tg_allowed_user_id, broker_shared_secret) is missing, exits non-zero WITHOUT
+# modifying /etc/agent-broker/config.env or ~/.agent-home/broker-client.env.
+set -euo pipefail
+
+VAULT="${AGENT_SECRETS_VAULT:-agents-secrets}"
+BROKER_ITEM="${AGENT_BROKER_ITEM:-agent-broker}"
+CF_ITEM="${AGENT_BROKER_CF_ITEM:-broker-cloudflare}"
+OP_TIMEOUT="${AGENT_AUTH_OP_TIMEOUT:-60}"
+AGENT_HOME="${AGENT_HOME:-$HOME/.agent-home}"
+TARGET_ENV="/etc/agent-broker/config.env"
+CLIENT_ENV="${AGENT_HOME}/broker-client.env"
+BROKER_USER="auth-broker"
+DRY_RUN=0
+DO_RESTART=1
+
+for arg in "$@"; do
+  case "$arg" in
+    --dry-run) DRY_RUN=1 ;;
+    --no-restart) DO_RESTART=0 ;;
+    -h|--help)
+      sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
+    *)
+      echo "[agent-broker-sync] unknown argument: $arg" >&2
+      exit 2
+      ;;
+  esac
+done
+
+log() { echo "[agent-broker-sync] $*"; }
+err() { echo "[agent-broker-sync][error] $*" >&2; }
+
+if ! command -v op >/dev/null 2>&1; then
+  err "op (1Password CLI) not found"
+  exit 1
+fi
+
+if [ "$(id -u)" -eq 0 ]; then
+  err "run as normal user (not sudo): op runs as your user, sudo is invoked only when writing $TARGET_ENV"
+  exit 1
+fi
+
+op_timeout() {
+  local pid watcher rc
+  op "$@" </dev/null 2>/dev/null &
+  pid=$!
+  ( sleep "$OP_TIMEOUT"; kill "$pid" 2>/dev/null ) >/dev/null 2>&1 &
+  watcher=$!
+  wait "$pid" && rc=0 || rc=$?
+  { kill "$watcher"; wait "$watcher"; } 2>/dev/null || true
+  return "$rc"
+}
+
+if [ -n "${OP_SERVICE_ACCOUNT_TOKEN:-}" ]; then
+  if ! op_timeout whoami >/dev/null; then
+    err "OP_SERVICE_ACCOUNT_TOKEN rejected or 1Password unreachable; leaving $TARGET_ENV untouched"
+    exit 1
+  fi
+else
+  if ! op_timeout whoami >/dev/null; then
+    log "signing in / unlocking 1Password CLI..."
+    eval "$(op signin)"
+  fi
+fi
+
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/agent-broker-sync.XXXXXX")"
+chmod 700 "$TMP_DIR"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+ITEM_JSON="$TMP_DIR/item.json"
+CF_JSON="$TMP_DIR/cf.json"
+RENDERED_ENV="$TMP_DIR/config.env"
+RENDERED_CLIENT="$TMP_DIR/broker-client.env"
+umask 077
+
+if ! op item get "$BROKER_ITEM" --vault "$VAULT" --format json > "$ITEM_JSON"; then
+  err "failed to read op://${VAULT}/${BROKER_ITEM}; leaving $TARGET_ENV untouched"
+  exit 1
+fi
+chmod 600 "$ITEM_JSON"
+
+if op item get "$CF_ITEM" --vault "$VAULT" --format json > "$CF_JSON" 2>/dev/null; then
+  chmod 600 "$CF_JSON"
+else
+  rm -f "$CF_JSON"
+fi
+
+# Detect existing local policy path if present under /var/lib/agent-broker
+LOCAL_POLICY_DEFAULT="/var/lib/agent-broker/.config/agent-broker/actions.local.json"
+if [ "$DRY_RUN" -eq 0 ]; then
+  if sudo test -f "/var/lib/agent-broker/actions.local.json" && ! sudo test -f "$LOCAL_POLICY_DEFAULT"; then
+    LOCAL_POLICY_DEFAULT="/var/lib/agent-broker/actions.local.json"
+  fi
+fi
+
+# Build server config.env & client broker-client.env safely via Python
+# (fail-closed on missing required fields; never prints secret values)
+python3 - "$ITEM_JSON" "$CF_JSON" "$RENDERED_ENV" "$RENDERED_CLIENT" "$LOCAL_POLICY_DEFAULT" "$VAULT" "$BROKER_ITEM" "$CF_ITEM" <<'PY'
+import json
+import pathlib
+import re
+import shlex
+import sys
+
+item_path, cf_path, out_path, client_out_path, local_policy_path, vault, item_name, cf_item_name = sys.argv[1:9]
+
+def parse_op_fields(path_str: str) -> dict[str, str]:
+    p = pathlib.Path(path_str)
+    if not p.is_file():
+        return {}
+    data = json.loads(p.read_text(encoding="utf-8"))
+    fields: dict[str, str] = {}
+    for f in data.get("fields", []) or []:
+        val = f.get("value")
+        if val is None:
+            continue
+        val_s = str(val).strip()
+        if not val_s:
+            continue
+        for k in (f.get("label"), f.get("id")):
+            if k:
+                raw_k = str(k).strip().lower()
+                norm_k = re.sub(r"[\s\-]+", "_", raw_k)
+                fields[raw_k] = val_s
+                fields[norm_k] = val_s
+    return fields
+
+broker_fields = parse_op_fields(item_path)
+cf_fields = parse_op_fields(cf_path)
+
+def pick(sources: list[dict[str, str]], *names: str, default: str = "") -> str:
+    for src in sources:
+        for n in names:
+            v = src.get(n.lower(), "").strip()
+            if v:
+                return v
+    return default
+
+required = {
+    "TG_BOT_TOKEN": pick([broker_fields], "tg_bot_token"),
+    "TG_ALLOWED_USER_ID": pick([broker_fields], "tg_allowed_user_id"),
+    "BROKER_SHARED_SECRET": pick([broker_fields], "broker_shared_secret"),
+}
+missing = [k for k, v in required.items() if not v]
+if missing:
+    sys.stderr.write(
+        f"[agent-broker-sync][error] missing required 1Password fields in {vault}/{item_name}: "
+        + ", ".join(missing)
+        + "; aborting without modifying target.\n"
+    )
+    sys.exit(1)
+
+ordered: list[tuple[str, str]] = [
+    ("TG_BOT_TOKEN", required["TG_BOT_TOKEN"]),
+    ("TG_ALLOWED_USER_ID", required["TG_ALLOWED_USER_ID"]),
+]
+
+tg_chat_id = pick([broker_fields], "tg_chat_id")
+if tg_chat_id:
+    ordered.append(("TG_CHAT_ID", tg_chat_id))
+
+broker_listen = pick([broker_fields], "broker_listen", default="100.75.157.25:18790")
+if broker_listen.startswith(("http://", "https://")):
+    broker_listen = broker_listen.split("://", 1)[1].rstrip("/")
+
+broker_url = pick([broker_fields], "broker_url", default=f"http://{broker_listen}")
+
+ordered.extend([
+    ("BROKER_LISTEN", broker_listen),
+    ("BROKER_SHARED_SECRET", required["BROKER_SHARED_SECRET"]),
+    ("BROKER_POLICY_FILE", "/etc/agent-broker/actions.json"),
+    ("BROKER_LOCAL_POLICY_FILE", local_policy_path),
+    ("BROKER_DEFAULT_TIMEOUT", pick([broker_fields], "broker_default_timeout", default="300")),
+    ("AGENT_AUTH_CONFIG", "/etc/agent-broker/github-app.env"),
+    ("AGENT_AUTH_TOKEN_CACHE", "/var/lib/agent-broker/github-app-token.json"),
+    ("GSC_SERVICE_ACCOUNT_FILE", "/etc/agent-broker/gsc-service-account.json"),
+])
+
+# Cloudflare: prefer dedicated `broker-cloudflare` item, fallback to `agent-broker` item
+cf_token = pick(
+    [cf_fields, broker_fields],
+    "cloudflare_api_token",
+    "cf_api_token",
+    "api_token",
+    "credential",
+    "token",
+    "password",
+)
+cf_account = pick(
+    [cf_fields, broker_fields],
+    "cloudflare_account_id",
+    "cf_account_id",
+    "account_id",
+    "username",
+)
+cf_max_price = pick(
+    [cf_fields, broker_fields],
+    "cf_max_domain_price_usd",
+    "max_domain_price_usd",
+)
+if cf_token:
+    ordered.append(("CLOUDFLARE_API_TOKEN", cf_token))
+if cf_account:
+    ordered.append(("CLOUDFLARE_ACCOUNT_ID", cf_account))
+if cf_max_price:
+    ordered.append(("CF_MAX_DOMAIN_PRICE_USD", cf_max_price))
+
+ha_token = pick([broker_fields], "ha_token", "home_assistant_token")
+ha_url = pick([broker_fields], "ha_url", "home_assistant_url", default="http://192.168.131.11:8123" if ha_token else "")
+if ha_url:
+    ordered.append(("HA_URL", ha_url))
+if ha_token:
+    ordered.append(("HA_TOKEN", ha_token))
+
+lines = [
+    f"# Generated by agent-broker-sync from 1Password ({vault}/{item_name}, {vault}/{cf_item_name}). Do not edit manually."
+]
+for k, v in ordered:
+    if "\n" in v or "\r" in v:
+        sys.stderr.write(f"[agent-broker-sync][error] field {k} contains newline; aborting.\n")
+        sys.exit(1)
+    lines.append(f"{k}={shlex.quote(v)}")
+
+out = pathlib.Path(out_path)
+out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+out.chmod(0o600)
+
+client_lines = [
+    f"# Generated by agent-broker-sync from 1Password ({vault}/{item_name}). Do not commit.",
+    f"AGENT_BROKER_URL={shlex.quote(broker_url)}",
+    f"AGENT_BROKER_SECRET={shlex.quote(required['BROKER_SHARED_SECRET'])}",
+]
+c_out = pathlib.Path(client_out_path)
+c_out.write_text("\n".join(client_lines) + "\n", encoding="utf-8")
+c_out.chmod(0o600)
+
+print("SYNCED_KEYS=" + ",".join(k for k, _ in ordered))
+print("BROKER_LISTEN=" + broker_listen)
+print("AGENT_BROKER_URL=" + broker_url)
+if cf_fields:
+    print(f"CF_SOURCE=1Password:{vault}/{cf_item_name}")
+if not ha_token:
+    sys.stderr.write("[agent-broker-sync][warn] ha_token not found in 1Password item\n")
+if not cf_token:
+    sys.stderr.write(f"[agent-broker-sync][warn] cloudflare_api_token not found in {vault}/{cf_item_name} or {vault}/{item_name}\n")
+if not cf_account:
+    sys.stderr.write(f"[agent-broker-sync][warn] cloudflare_account_id not found in {vault}/{cf_item_name} or {vault}/{item_name}\n")
+PY
+
+if [ "$DRY_RUN" -eq 1 ]; then
+  log "dry-run complete; $TARGET_ENV and $CLIENT_ENV were not modified"
+  exit 0
+fi
+
+# Sync client config (~/.agent-home/broker-client.env, client URL + shared secret only)
+mkdir -p "$AGENT_HOME"
+chmod 700 "$AGENT_HOME" 2>/dev/null || true
+install -m 600 "$RENDERED_CLIENT" "${CLIENT_ENV}.tmp.$$"
+mv -f "${CLIENT_ENV}.tmp.$$" "$CLIENT_ENV"
+log "atomically updated $CLIENT_ENV (0600)"
+
+# Atomically install server config to /etc/agent-broker/config.env as 0600 auth-broker:auth-broker
+sudo install -d -m 750 -o root -g "$BROKER_USER" /etc/agent-broker
+sudo install -m 600 -o "$BROKER_USER" -g "$BROKER_USER" "$RENDERED_ENV" "${TARGET_ENV}.tmp.$$"
+sudo mv -f "${TARGET_ENV}.tmp.$$" "$TARGET_ENV"
+log "atomically updated $TARGET_ENV (0600 ${BROKER_USER}:${BROKER_USER})"
+
+if [ "$DO_RESTART" -eq 1 ]; then
+  sudo systemctl restart agent-broker.service
+  sleep 1
+  LISTEN_ADDR="$(grep -m1 '^BROKER_LISTEN=' "$RENDERED_ENV" | cut -d= -f2- | tr -d "'\"")"
+  log "healthz (${LISTEN_ADDR}):"
+  curl -fsS --noproxy '*' "http://${LISTEN_ADDR}/healthz"
+  echo ""
+fi

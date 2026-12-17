@@ -629,6 +629,63 @@ class AgentBrokerSecurityTest(unittest.TestCase):
             self.assertIn("一次性命令审批", ftg.card)
             self.assertFalse(local_file.exists())
 
+    def test_ha_action_env_and_policy_actions(self):
+        st = BROKER.BrokerState({
+            "HA_TOKEN": "ha_test_tok",
+            "HA_URL": "http://192.168.131.11:8123",
+        })
+        aenv = st._action_env()
+        self.assertEqual(aenv["HA_TOKEN"], "ha_test_tok")
+        self.assertEqual(aenv["HA_URL"], "http://192.168.131.11:8123")
+
+        actions = BROKER.load_policy(CHEZMOI_DIR / "dot_config/agent-broker/actions.json")
+        expected_auto = {
+            "ha-ping": True,
+            "ha-updates": True,
+            "ha-states": True,
+            "ha-state": True,
+            "ha-log-errors": True,
+            "ha-check-config": True,
+            "ha-update-install": False,
+            "ha-restart": False,
+        }
+        for name, auto in expected_auto.items():
+            with self.subTest(action=name):
+                self.assertIn(name, actions)
+                self.assertIs(actions[name].get("auto_approve"), auto)
+                self.assertEqual(actions[name]["argv"][0], "ha-cli")
+
+        self.assertEqual(BROKER.render_action_command(actions["ha-ping"], {})[0], ["ha-cli", "ping"])
+        self.assertEqual(
+            BROKER.render_action_command(actions["ha-states"], {"prefix": "light."})[0],
+            ["ha-cli", "states", "light."],
+        )
+        self.assertEqual(
+            BROKER.render_action_command(actions["ha-state"], {"entity_id": "light.living_room"})[0],
+            ["ha-cli", "state", "light.living_room"],
+        )
+        self.assertEqual(
+            BROKER.render_action_command(actions["ha-log-errors"], {"tail": "50"})[0],
+            ["ha-cli", "log-errors", "--tail=50"],
+        )
+        self.assertEqual(
+            BROKER.render_action_command(
+                actions["ha-update-install"], {"entity_id": "update.home_assistant_core_update"}
+            )[0],
+            ["ha-cli", "update-install", "update.home_assistant_core_update"],
+        )
+
+        for name, bad_params in (
+            ("ha-states", {"prefix": "light.;id"}),
+            ("ha-state", {"entity_id": "../etc/passwd"}),
+            ("ha-log-errors", {"tail": "0"}),
+            ("ha-log-errors", {"tail": "1000"}),
+            ("ha-update-install", {"entity_id": "light.living_room"}),
+        ):
+            with self.subTest(rejected=(name, bad_params)):
+                with self.assertRaises(ValueError):
+                    BROKER.render_action_command(actions[name], bad_params)
+
 
 class GitHubAppCredentialHelperTest(unittest.TestCase):
     def test_jwt_signing_token_exchange_and_cache(self):

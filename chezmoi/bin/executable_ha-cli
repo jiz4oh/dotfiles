@@ -1,0 +1,454 @@
+#!/usr/bin/env python3
+"""Minimal Home Assistant REST API CLI for agent-broker (pure Python 3 stdlib).
+
+Reads HA_TOKEN (required) and HA_URL (default: http://192.168.131.11:8123) from
+the environment. Always bypasses HTTP/SOCKS proxies via ProxyHandler({}), never
+passes tokens via subprocess argv, and redacts sensitive fields/URLs in output.
+
+Usage:
+  ha-cli ping
+  ha-cli updates
+  ha-cli states [prefix]
+  ha-cli state <entity_id>
+  ha-cli log-errors [--tail N]
+  ha-cli check-config
+  ha-cli update-install <entity_id> [--version V] [--backup]
+  ha-cli service <domain> <service> [--json '{}']
+  ha-cli restart [--skip-check]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any
+
+DEFAULT_HA_URL = "http://192.168.131.11:8123"
+REDACTED = "[REDACTED]"
+
+SENSITIVE_KEY_SUBSTRINGS = (
+    "token",
+    "secret",
+    "password",
+    "key",
+    "cookie",
+    "pin",
+    "latitude",
+    "longitude",
+)
+
+URL_QUERY_RE = re.compile(r"(https?://[^\s'\"<>?]+)\?[^\s'\"<>]+", re.IGNORECASE)
+BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9._~+/=-]+", re.IGNORECASE)
+AUTH_HEADER_RE = re.compile(r"(Authorization\s*:\s*)[^\r\n]+", re.IGNORECASE)
+KV_SECRET_RE = re.compile(
+    r"(\b(?:access_token|refresh_token|api_key|apikey|token|secret|password|passwd|cookie|pin|client_secret)\b\s*[:=]\s*)([^\s,;'\"]+)",
+    re.IGNORECASE,
+)
+ENTITY_ID_RE = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
+DOMAIN_OR_SERVICE_RE = re.compile(r"^[a-z0-9_]+$")
+
+
+class HaCliError(RuntimeError):
+    """Expected user/API error printed cleanly without stack trace."""
+
+
+def _get_config() -> tuple[str, str]:
+    base_url = os.environ.get("HA_URL", DEFAULT_HA_URL).strip().rstrip("/")
+    if not base_url:
+        base_url = DEFAULT_HA_URL
+    parsed = urllib.parse.urlparse(base_url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise HaCliError("HA_URL must be a valid http:// or https:// URL")
+
+    token = os.environ.get("HA_TOKEN", "").strip()
+    if not token:
+        raise HaCliError(
+            "HA_TOKEN is not set. Run through agent-broker or provide HA_TOKEN in the environment."
+        )
+    return base_url, token
+
+
+def _scrub_text(text: str, token: str | None = None) -> str:
+    if not text:
+        return text
+    if token is None:
+        token = os.environ.get("HA_TOKEN", "").strip()
+    out = text
+    if token:
+        out = out.replace(token, REDACTED)
+    out = URL_QUERY_RE.sub(rf"\1?{REDACTED}", out)
+    out = AUTH_HEADER_RE.sub(rf"\1{REDACTED}", out)
+    out = BEARER_RE.sub(rf"\1{REDACTED}", out)
+    out = KV_SECRET_RE.sub(rf"\1{REDACTED}", out)
+    return out
+
+
+def _is_sensitive_key(key: str) -> bool:
+    low = key.lower()
+    return any(sub in low for sub in SENSITIVE_KEY_SUBSTRINGS)
+
+
+def _redact_value(val: Any, token: str | None = None) -> Any:
+    if token is None:
+        token = os.environ.get("HA_TOKEN", "").strip()
+    if isinstance(val, dict):
+        cleaned: dict[str, Any] = {}
+        for k, v in val.items():
+            ks = str(k)
+            if _is_sensitive_key(ks):
+                cleaned[ks] = REDACTED
+            else:
+                cleaned[ks] = _redact_value(v, token)
+        return cleaned
+    if isinstance(val, list):
+        return [_redact_value(item, token) for item in val]
+    if isinstance(val, str):
+        return _scrub_text(val, token)
+    return val
+
+
+def _ha_request(
+    method: str,
+    path: str,
+    body: dict[str, Any] | None = None,
+    *,
+    expect_json: bool = True,
+    timeout: int = 20,
+) -> Any:
+    base_url, token = _get_config()
+    url = f"{base_url}{path}"
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json" if expect_json else "text/plain",
+    }
+    data: bytes | None = None
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    # Bypass ALL_PROXY / HTTP_PROXY / HTTPS_PROXY unconditionally for LAN HA access.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        err_body = ""
+        try:
+            err_body = exc.read().decode("utf-8", errors="replace").strip()
+        except Exception:
+            pass
+        detail = _scrub_text(err_body[:400], token)
+        if exc.code == 401:
+            raise HaCliError("Home Assistant API returned HTTP 401 Unauthorized (check HA_TOKEN).") from None
+        if exc.code == 404:
+            raise HaCliError(f"Home Assistant API returned HTTP 404 Not Found for {path}.") from None
+        msg = f"Home Assistant API error (HTTP {exc.code})"
+        if detail:
+            msg = f"{msg}: {detail}"
+        raise HaCliError(msg) from None
+    except urllib.error.URLError as exc:
+        reason = _scrub_text(str(exc.reason), token)
+        raise HaCliError(f"Failed to reach Home Assistant at {base_url}: {reason}") from None
+    except TimeoutError:
+        raise HaCliError(f"Request to Home Assistant timed out after {timeout}s ({method} {path}).") from None
+    except OSError as exc:
+        raise HaCliError(f"Network error talking to Home Assistant: {_scrub_text(str(exc), token)}") from None
+
+    if not expect_json:
+        return _scrub_text(raw, token)
+    raw_stripped = raw.strip()
+    if not raw_stripped:
+        return {}
+    try:
+        return json.loads(raw_stripped)
+    except json.JSONDecodeError as exc:
+        raise HaCliError(f"Invalid JSON from Home Assistant ({path}): {exc.msg}") from None
+
+
+def _print_table(headers: list[str], rows: list[list[str]]) -> None:
+    if not rows:
+        print("(none)")
+        return
+    widths = [len(h) for h in headers]
+    for row in rows:
+        for i, cell in enumerate(row):
+            if len(cell) > widths[i]:
+                widths[i] = len(cell)
+    fmt = "  ".join(f"{{:<{w}}}" for w in widths)
+    print(fmt.format(*headers))
+    print(fmt.format(*["-" * w for w in widths]))
+    for row in rows:
+        print(fmt.format(*row))
+
+
+def cmd_ping(_args: argparse.Namespace) -> int:
+    api_info = _ha_request("GET", "/api/", timeout=15)
+    cfg = _ha_request("GET", "/api/config", timeout=15)
+    components = cfg.get("components")
+    comp_count = len(components) if isinstance(components, list) else 0
+    summary = {
+        "api_message": api_info.get("message") if isinstance(api_info, dict) else str(api_info),
+        "version": cfg.get("version"),
+        "state": cfg.get("state"),
+        "components_count": comp_count,
+        "location_name": cfg.get("location_name"),
+        "time_zone": cfg.get("time_zone"),
+        "safe_mode": cfg.get("safe_mode"),
+    }
+    print(json.dumps(_redact_value(summary), indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_updates(_args: argparse.Namespace) -> int:
+    states = _ha_request("GET", "/api/states", timeout=20)
+    if not isinstance(states, list):
+        raise HaCliError("Unexpected /api/states response format")
+    updates = [s for s in states if isinstance(s, dict) and str(s.get("entity_id", "")).startswith("update.")]
+    updates.sort(key=lambda s: (0 if s.get("state") == "on" else 1, str(s.get("entity_id", ""))))
+    rows: list[list[str]] = []
+    pending_count = 0
+    for item in updates:
+        attrs = item.get("attributes") if isinstance(item.get("attributes"), dict) else {}
+        state = str(item.get("state", ""))
+        if state == "on":
+            pending_count += 1
+        title = str(attrs.get("title") or attrs.get("friendly_name") or "")
+        rows.append(
+            [
+                str(item.get("entity_id", "")),
+                str(attrs.get("installed_version") or "-"),
+                str(attrs.get("latest_version") or "-"),
+                state,
+                _scrub_text(title),
+            ]
+        )
+    _print_table(["entity_id", "installed_version", "latest_version", "state", "title"], rows)
+    print(f"\nTotal update entities: {len(updates)} (pending updates: {pending_count})")
+    return 0
+
+
+def cmd_states(args: argparse.Namespace) -> int:
+    prefix = (args.prefix or "").strip()
+    states = _ha_request("GET", "/api/states", timeout=20)
+    if not isinstance(states, list):
+        raise HaCliError("Unexpected /api/states response format")
+    matched = [
+        s
+        for s in states
+        if isinstance(s, dict) and (not prefix or str(s.get("entity_id", "")).startswith(prefix))
+    ]
+    matched.sort(key=lambda s: str(s.get("entity_id", "")))
+    rows: list[list[str]] = []
+    for item in matched:
+        attrs = item.get("attributes") if isinstance(item.get("attributes"), dict) else {}
+        fname = str(attrs.get("friendly_name") or "")
+        rows.append(
+            [
+                str(item.get("entity_id", "")),
+                _scrub_text(str(item.get("state", ""))),
+                _scrub_text(fname),
+            ]
+        )
+    _print_table(["entity_id", "state", "friendly_name"], rows)
+    print(f"\nMatched entities: {len(matched)}")
+    return 0
+
+
+def cmd_state(args: argparse.Namespace) -> int:
+    entity_id = args.entity_id.strip()
+    if not ENTITY_ID_RE.fullmatch(entity_id):
+        raise HaCliError(f"Invalid entity_id: {entity_id!r} (expected <domain>.<object_id>)")
+    encoded = urllib.parse.quote(entity_id, safe="")
+    data = _ha_request("GET", f"/api/states/{encoded}", timeout=15)
+    print(json.dumps(_redact_value(data), indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_log_errors(args: argparse.Namespace) -> int:
+    tail = args.tail
+    if tail <= 0:
+        raise HaCliError("--tail must be a positive integer")
+    raw_log = _ha_request("GET", "/api/error_log", expect_json=False, timeout=20)
+    lines = raw_log.splitlines()
+    if not lines:
+        print("(error_log is empty)")
+        return 0
+    selected = lines[-tail:]
+    for line in selected:
+        print(line)
+    return 0
+
+
+def _run_check_config() -> tuple[bool, dict[str, Any]]:
+    resp = _ha_request("POST", "/api/config/core/check_config", body={}, timeout=45)
+    if not isinstance(resp, dict):
+        raise HaCliError("Unexpected check_config response format")
+    redacted = _redact_value(resp)
+    ok = str(redacted.get("result", "")).lower() == "valid"
+    return ok, redacted
+
+
+def cmd_check_config(_args: argparse.Namespace) -> int:
+    ok, resp = _run_check_config()
+    print(json.dumps(resp, indent=2, ensure_ascii=False))
+    return 0 if ok else 1
+
+
+def cmd_update_install(args: argparse.Namespace) -> int:
+    entity_id = args.entity_id.strip()
+    if not ENTITY_ID_RE.fullmatch(entity_id) or not entity_id.startswith("update."):
+        raise HaCliError(f"Invalid update entity_id: {entity_id!r} (must start with 'update.')")
+
+    if "smartir" in entity_id.lower():
+        sys.stderr.write(
+            "⚠️  [SMARTIR 提醒] 检测到更新对象包含 smartir，升级前请先确认已备份 codes/fan/10000.json！\n"
+        )
+        sys.stderr.flush()
+
+    payload: dict[str, Any] = {"entity_id": entity_id}
+    if args.version:
+        payload["version"] = args.version.strip()
+    if args.backup:
+        payload["backup"] = True
+
+    resp = _ha_request("POST", "/api/services/update/install", body=payload, timeout=180)
+    print(
+        json.dumps(
+            {
+                "ok": True,
+                "service": "update.install",
+                "payload": payload,
+                "result": _redact_value(resp),
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+    )
+    return 0
+
+
+def cmd_service(args: argparse.Namespace) -> int:
+    domain = args.domain.strip()
+    service = args.service.strip()
+    if not DOMAIN_OR_SERVICE_RE.fullmatch(domain) or not DOMAIN_OR_SERVICE_RE.fullmatch(service):
+        raise HaCliError("domain and service must match ^[a-z0-9_]+$")
+
+    try:
+        payload = json.loads(args.json)
+    except json.JSONDecodeError as exc:
+        raise HaCliError(f"Invalid --json payload: {exc.msg}") from None
+    if not isinstance(payload, dict):
+        raise HaCliError("--json payload must be a JSON object")
+
+    resp = _ha_request("POST", f"/api/services/{domain}/{service}", body=payload, timeout=60)
+    print(
+        json.dumps(
+            {
+                "ok": True,
+                "service": f"{domain}.{service}",
+                "result": _redact_value(resp),
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+    )
+    return 0
+
+
+def cmd_restart(args: argparse.Namespace) -> int:
+    if not args.skip_check:
+        ok, check_resp = _run_check_config()
+        if not ok:
+            print(json.dumps(check_resp, indent=2, ensure_ascii=False))
+            raise HaCliError("Configuration check failed; aborting restart (pass --skip-check to override).")
+
+    resp = _ha_request("POST", "/api/services/homeassistant/restart", body={}, timeout=30)
+    print(
+        json.dumps(
+            {
+                "ok": True,
+                "service": "homeassistant.restart",
+                "config_checked": not args.skip_check,
+                "result": _redact_value(resp),
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+    )
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="ha-cli",
+        description="Minimal Home Assistant REST API CLI (stdlib urllib, proxy-bypassed, redacted output).",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_ping = sub.add_parser("ping", help="Check HA API health, version, state, and component count")
+    p_ping.set_defaults(func=cmd_ping)
+
+    p_updates = sub.add_parser("updates", help="List update.* entities and available updates")
+    p_updates.set_defaults(func=cmd_updates)
+
+    p_states = sub.add_parser("states", help="List entities filtered by optional entity_id prefix")
+    p_states.add_argument("prefix", nargs="?", default="", help="Optional prefix, e.g. light. or climate.")
+    p_states.set_defaults(func=cmd_states)
+
+    p_state = sub.add_parser("state", help="Show redacted details for a single entity_id")
+    p_state.add_argument("entity_id", help="Full entity_id, e.g. light.living_room")
+    p_state.set_defaults(func=cmd_state)
+
+    p_logs = sub.add_parser("log-errors", help="Show redacted tail of /api/error_log")
+    p_logs.add_argument("--tail", type=int, default=50, help="Number of trailing lines (default: 50)")
+    p_logs.set_defaults(func=cmd_log_errors)
+
+    p_check = sub.add_parser("check-config", help="Validate Home Assistant configuration")
+    p_check.set_defaults(func=cmd_check_config)
+
+    p_upd = sub.add_parser("update-install", help="Install an update via update.install service")
+    p_upd.add_argument("entity_id", help="Update entity_id, e.g. update.home_assistant_core_update")
+    p_upd.add_argument("--version", default=None, help="Optional target version")
+    p_upd.add_argument("--backup", action="store_true", help="Request backup before update")
+    p_upd.set_defaults(func=cmd_update_install)
+
+    p_svc = sub.add_parser("service", help="Call POST /api/services/<domain>/<service>")
+    p_svc.add_argument("domain", help="Service domain, e.g. homeassistant or recorder")
+    p_svc.add_argument("service", help="Service name, e.g. reload_config_entry or purge")
+    p_svc.add_argument("--json", default="{}", help="JSON object payload (default: '{}')")
+    p_svc.set_defaults(func=cmd_service)
+
+    p_restart = sub.add_parser("restart", help="Check config (unless --skip-check) and restart Home Assistant")
+    p_restart.add_argument("--skip-check", action="store_true", help="Skip check_config before restarting")
+    p_restart.set_defaults(func=cmd_restart)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return int(args.func(args))
+    except HaCliError as exc:
+        token = os.environ.get("HA_TOKEN", "").strip()
+        sys.stderr.write(f"Error: {_scrub_text(str(exc), token)}\n")
+        return 1
+    except KeyboardInterrupt:
+        sys.stderr.write("Interrupted.\n")
+        return 130
+    except Exception as exc:
+        token = os.environ.get("HA_TOKEN", "").strip()
+        sys.stderr.write(f"Error: {_scrub_text(f'{type(exc).__name__}: {exc}', token)}\n")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

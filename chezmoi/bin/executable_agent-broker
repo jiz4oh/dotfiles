@@ -875,6 +875,8 @@ class BrokerState:
             "CLOUDFLARE_ACCOUNT_ID",
             "CF_MAX_DOMAIN_PRICE_USD",
             "GSC_SERVICE_ACCOUNT_FILE",
+            "HA_TOKEN",
+            "HA_URL",
         ):
             if self.cfg.get(key):
                 env[key] = self.cfg[key]
