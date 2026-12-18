@@ -440,8 +440,8 @@ def format_propose_card(
 
 
 class TelegramClient:
-    def __init__(self, bot_token: str) -> None:
-        self.base_url = f"https://api.telegram.org/bot{bot_token}"
+    def __init__(self, bot_token: str, api_base: str = "https://api.telegram.org") -> None:
+        self.base_url = f"{api_base.rstrip('/')}/bot{bot_token}"
 
     def call(self, method: str, payload: dict[str, Any], timeout: int = 35) -> dict[str, Any]:
         body = json.dumps(payload).encode("utf-8")
@@ -609,7 +609,9 @@ class BrokerState:
         self.allowed_user_id = cfg.get("TG_ALLOWED_USER_ID", "").strip()
         self.chat_id = (cfg.get("TG_CHAT_ID", "") or self.allowed_user_id).strip()
         bot_token = cfg.get("TG_BOT_TOKEN", "").strip()
-        self.tg = TelegramClient(bot_token) if bot_token else None
+        tg_api_base = cfg.get("TG_API_BASE", "https://api.telegram.org").strip() or "https://api.telegram.org"
+        self.tg_poll_timeout = int(cfg.get("TG_POLL_TIMEOUT", "25"))
+        self.tg = TelegramClient(bot_token, api_base=tg_api_base) if bot_token else None
         self.lock = threading.Lock()
         self.pending: dict[str, PendingRequest] = {}
         self.stop_event = threading.Event()
@@ -633,8 +635,8 @@ class BrokerState:
             try:
                 resp = self.tg.call(
                     "getUpdates",
-                    {"timeout": 25, "offset": offset, "allowed_updates": ["callback_query", "message"]},
-                    timeout=35,
+                    {"timeout": self.tg_poll_timeout, "offset": offset, "allowed_updates": ["callback_query", "message"]},
+                    timeout=self.tg_poll_timeout + 5,
                 )
                 for update in resp.get("result", []):
                     offset = max(offset, int(update["update_id"]) + 1)

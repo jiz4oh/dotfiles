@@ -810,5 +810,66 @@ class CommandShimsTest(unittest.TestCase):
             self.assertEqual(p_ok.returncode, 0, p_ok.stderr)
 
 
+class AgentBrokerGrayboxSeamTest(unittest.TestCase):
+    def test_oneshot_exec_over_real_http_and_tg_api_base(self):
+        import sys as _sys
+        _sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from graybox_broker_harness import start_graybox_broker
+
+        approve_bin = CHEZMOI_DIR / "bin" / "executable_agent-approve"
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            local_file = td_path / "actions.local.json"
+            audit_file = td_path / "audit.jsonl"
+            url, tg, _state, cleanup = start_graybox_broker(
+                BROKER,
+                {
+                    "BROKER_LOCAL_POLICY_FILE": str(local_file),
+                    "BROKER_AUDIT_LOG": str(audit_file),
+                },
+            )
+            try:
+                env = os.environ.copy()
+                env["AGENT_BROKER_URL"] = url
+                env["AGENT_BROKER_SECRET"] = "test-secret"
+                proc = subprocess.Popen(
+                    [
+                        _sys.executable,
+                        str(approve_bin),
+                        "exec",
+                        "--summary",
+                        "Graybox echo",
+                        "--timeout",
+                        "15",
+                        "--",
+                        "/bin/echo",
+                        "graybox-ok",
+                    ],
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                deadline = time.time() + 5.0
+                while time.time() < deadline and not tg.sent_messages:
+                    time.sleep(0.05)
+                self.assertEqual(len(tg.sent_messages), 1)
+                kb = tg.sent_messages[0]["reply_markup"]["inline_keyboard"]
+                callbacks = [btn["callback_data"] for row in kb for btn in row]
+                self.assertTrue(any(c.startswith("approve:") for c in callbacks))
+                self.assertFalse(any(c.startswith("approve_auto:") for c in callbacks))
+                req_id = next(c.split(":", 1)[1] for c in callbacks if c.startswith("approve:"))
+                tg.push_callback(777, f"approve:{req_id}")
+
+                stdout, stderr = proc.communicate(timeout=10)
+                self.assertEqual(proc.returncode, 0, stderr)
+                body = json.loads(stdout)
+                self.assertEqual(body["status"], "approved")
+                self.assertIn("graybox-ok", body["stdout"])
+                self.assertFalse(local_file.exists())
+            finally:
+                cleanup()
+
+
 if __name__ == "__main__":
     unittest.main()

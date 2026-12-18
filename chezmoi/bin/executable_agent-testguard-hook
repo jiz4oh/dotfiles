@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""
+Antigravity lifecycle hook for agent-testguard (2A policy):
+  - PreToolUse (write_file|edit_file): soft warning ONLY (always returns allow);
+    records violations to <artifactDirectoryPath>/scratch/.testguard_soft_warn.json.
+  - PreInvocation: consumes .testguard_soft_warn.json once and injects a concise
+    systemMessage reminder so the model sees it immediately without blocking mid-refactor.
+  - Stop: hard gate (decision="continue") if working tree has unresolved testguard violations
+    (debounced via continuationActive so it never loops infinitely).
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+
+def find_testguard():
+    here = os.path.dirname(os.path.abspath(__file__))
+    for cand in (
+        os.path.join(here, "agent-testguard"),
+        os.path.join(here, "executable_agent-testguard"),
+        os.path.expanduser("~/bin/agent-testguard"),
+        shutil.which("agent-testguard") or "",
+    ):
+        if cand and os.path.isfile(cand):
+            return cand
+    return ""
+
+
+def warn_state_path(payload):
+    art = payload.get("artifactDirectoryPath") or ""
+    if not art:
+        return ""
+    return os.path.join(art, "scratch", ".testguard_soft_warn.json")
+
+
+def find_git_root(path):
+    if not path:
+        return ""
+    d = path if os.path.isdir(path) else os.path.dirname(path)
+    if not d or not os.path.isdir(d):
+        return ""
+    proc = subprocess.run(
+        ["git", "-C", d, "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+    )
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def handle_pre_tool_use(payload):
+    tc = payload.get("toolCall") or {}
+    if tc.get("name") not in ("write_file", "edit_file"):
+        return {"decision": "allow"}
+
+    args = tc.get("args") or {}
+    path = args.get("Path") or ""
+    content = args.get("Content") or args.get("Replacement") or ""
+    if not path or not content:
+        return {"decision": "allow"}
+
+    tg = find_testguard()
+    if not tg:
+        return {"decision": "allow"}
+
+    repo = find_git_root(path) or find_git_root(payload.get("cwd") or "") or (payload.get("cwd") or ".")
+    proc = subprocess.run(
+        [sys.executable, tg, "--repo", repo, "--check-file", path, "--json"],
+        input=content,
+        capture_output=True,
+        text=True,
+        timeout=8,
+    )
+    if proc.returncode != 0:
+        try:
+            data = json.loads(proc.stdout)
+            viols = data.get("violations", [])
+        except Exception:
+            viols = []
+        if viols:
+            wp = warn_state_path(payload)
+            if wp:
+                try:
+                    os.makedirs(os.path.dirname(wp), exist_ok=True)
+                    with open(wp, "w") as fh:
+                        json.dump({"file": path, "violations": viols}, fh, ensure_ascii=False)
+                except OSError:
+                    pass
+    return {"decision": "allow"}
+
+
+def handle_pre_invocation(payload):
+    wp = warn_state_path(payload)
+    if not wp or not os.path.isfile(wp):
+        return {}
+    try:
+        data = json.load(open(wp))
+        os.remove(wp)
+    except Exception:
+        return {}
+    viols = data.get("violations") or []
+    if not viols:
+        return {}
+    lines = [f"- [{v['rule']}] {v['file']}: {v['detail']}" for v in viols[:5]]
+    msg = (
+        "[agent-testguard soft warning] Your recent test edit triggered test-discipline signal(s):\n"
+        + "\n".join(lines)
+        + "\nPrefer a single highest blackbox/graybox boundary (<=15s targeted run) without hand-rolled stubs "
+        "or whitebox peeking; Stop-gate and pre-commit will hard-block unresolved violations unless explicitly exempted."
+    )
+    return {
+        "injectSteps": [
+            {"systemMessage": {"systemMessage": msg}}
+        ]
+    }
+
+
+def handle_stop(payload):
+    if payload.get("continuationActive"):
+        return {"decision": ""}
+    if payload.get("terminationReason") not in ("NO_TOOL_CALL", ""):
+        return {"decision": ""}
+
+    tg = find_testguard()
+    if not tg:
+        return {"decision": ""}
+
+    cwd = payload.get("cwd") or (payload.get("workspacePaths") or [""])[0]
+    repo = find_git_root(cwd)
+    if not repo:
+        return {"decision": ""}
+
+    proc = subprocess.run(
+        [sys.executable, tg, "--repo", repo, "--working-tree", "--json"],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    if proc.returncode == 0:
+        return {"decision": ""}
+
+    try:
+        data = json.loads(proc.stdout)
+        viols = data.get("violations", [])
+    except Exception:
+        viols = []
+    if not viols:
+        return {"decision": ""}
+
+    lines = [f"- [{v['rule']}] {v['file']}: {v['detail']}" for v in viols[:8]]
+    return {
+        "decision": "continue",
+        "reason": (
+            "[agent-testguard Stop-gate] Unresolved test-discipline violation(s) in current git diff:\n"
+            + "\n".join(lines)
+            + "\nConsolidate to the single highest blackbox/graybox entry point (or register a structured exemption in "
+            "`testguard-allowlist.yaml` / `tools/testaudit/whitebox-allowlist.yaml` or `testguard:exempt <reason>`) before finishing."
+        ),
+    }
+
+
+def main():
+    raw = sys.stdin.read().strip()
+    if not raw:
+        print("{}")
+        return
+    try:
+        payload = json.loads(raw)
+        event = payload.get("hookEventName", "")
+        if event == "PreToolUse":
+            out = handle_pre_tool_use(payload)
+        elif event == "PreInvocation":
+            out = handle_pre_invocation(payload)
+        elif event == "Stop":
+            out = handle_stop(payload)
+        else:
+            out = {}
+    except Exception:
+        out = {}
+    print(json.dumps(out, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,564 @@
+#!/usr/bin/env python3
+"""
+agent-testguard: Cross-language, commit-aware test discipline guard.
+
+Detects:
+  - cross-layer-stack:     E2E + lower-layer non-pure tests in the same diff
+  - multi-pkg-unit-stack:  >=3 internal packages adding non-pure tests without E2E
+  - mock-stub-interaction: Hand-rolled in-process stub/fake/mock/regHost structs (incl. Go package *_test),
+                           Go pkg-var monkeypatching, Python unittest.mock/Fake attr injection,
+                           JS/TS spy/mock assertions, Ruby double/receive stubs in unit specs
+  - static-catalog-test:   Static tool/constant catalog mapping tests (e.g. knownTools)
+  - whitebox-private:      Go same-pkg unexported stateful calls/types, Python obj._private(),
+                           Swift @testable import calling non-public symbols
+
+Exemptions (per 2A & 4A):
+  - Zero-I/O, zero-mock pure stateless logic tests using public exported APIs
+    (e.g. calculators, parsers, codecs, redactors, config validators, Ed25519 crypto)
+  - Structured allowlist entries in `testguard-allowlist.yaml` or
+    `tools/testaudit/whitebox-allowlist.yaml` (requiring non-empty file + reason)
+  - Inline directive `testguard:exempt <reason >= 8 chars>` in added lines
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+
+TEST_FILE_RE = re.compile(
+    r"(_test\.go$|\.test\.(ts|tsx|js|jsx|mjs|cjs)$|\.spec\.(ts|tsx|js|jsx|mjs|cjs)$|"
+    r"Tests?\.swift$|(^|/)test_[^/]+\.py$|_test\.py$|_spec\.rb$|_test\.sh$|"
+    r"/tests/[^/]+\.(mjs|js|ts|py|sh)$|/test/[^/]+\.(ts|js|mjs|py|sh)$)"
+)
+
+E2E_PATH_RE = re.compile(
+    r"(^cmd/bridge/|^cmd/bridgectl/|^testkit/|^tools/|^bridge/cmd/wx-livee2e/|"
+    r"\.e2e\.test\.|e2e_test\.go$|_accept_test\.go$|verify-dist\.test\.|"
+    r"^spec/(requests|system|features)/|scripts/cd/test/)"
+)
+
+PURE_PATH_HINT_RE = re.compile(
+    r"(calculat|pcg2024|handoff|i18n|skill-cursor|ai-robots|facebook-and-comparison|"
+    r"new-platforms-and-pro|parser|parity|corpus|security|codec|redact|format|config|"
+    r"PatternParserCore)",
+    re.I,
+)
+
+INLINE_EXEMPT_RE = re.compile(r"testguard:exempt\s+(.{8,})")
+
+
+def run_git(repo, *args):
+    res = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, errors="replace")
+    return res.stdout, res.returncode
+
+
+def ast_grep_matches(lang, code, pattern):
+    if not code.strip():
+        return []
+    try:
+        res = subprocess.run(
+            ["ast-grep", "run", "-l", lang, "-p", pattern, "--stdin", "--json"],
+            input=code,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=10,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return []
+    if res.returncode != 0 or not res.stdout.strip():
+        return []
+    try:
+        return json.loads(res.stdout)
+    except Exception:
+        return []
+
+
+def load_allowlist(repo):
+    """Parse minimal YAML allowlists without external dependencies."""
+    exempt_files = {}
+    if not repo:
+        return exempt_files
+    for rel in ("testguard-allowlist.yaml", "tools/testaudit/whitebox-allowlist.yaml"):
+        p = os.path.join(repo, rel)
+        if not os.path.isfile(p):
+            continue
+        cur = {}
+        try:
+            lines = open(p, errors="ignore").read().splitlines()
+        except OSError:
+            continue
+        entries = []
+        for raw in lines:
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("- "):
+                if cur:
+                    entries.append(cur)
+                cur = {}
+                line = line[2:].strip()
+            if ":" in line:
+                k, v = line.split(":", 1)
+                k = k.strip()
+                v = v.strip().strip('"').strip("'")
+                if k in ("file", "test", "rule", "reason"):
+                    cur[k] = v
+        if cur:
+            entries.append(cur)
+        for e in entries:
+            f = e.get("file", "").replace("\\", "/").strip()
+            r = e.get("reason", "").strip()
+            if f and len(r) >= 4:
+                exempt_files.setdefault(f, []).append(e)
+    return exempt_files
+
+
+def is_exempt(rel_path, rule, added_text, allowlist):
+    if INLINE_EXEMPT_RE.search(added_text):
+        return True
+    norm = rel_path.replace("\\", "/")
+    for entry in allowlist.get(norm, []):
+        erule = entry.get("rule", "").strip()
+        if not erule or erule == "*" or erule == rule:
+            return True
+    return False
+
+
+def analyze_go_file(repo, ref, rel_path, content, added_lines):
+    added_text = "\n".join(added_lines)
+    findings = []
+    if E2E_PATH_RE.search(rel_path) or os.path.basename(rel_path) == "export_test.go":
+        return {"path": rel_path, "layer": "e2e", "pure": False, "findings": []}
+
+    m_pkg = re.search(r"^\s*package\s+(\w+)", content, re.M)
+    pkg = m_pkg.group(1) if m_pkg else ""
+    is_ext_pkg = pkg.endswith("_test")
+
+    # 1. Hand-rolled in-process stub/fake/mock/spy/regHost structs (even in package *_test)
+    # Only flag when stub struct is newly declared in added_text OR >=2 methods are added on it
+    struct_matches = ast_grep_matches("go", content, "type $NAME struct { $$$ }")
+    stub_structs = []
+    for m in struct_matches:
+        nm = (m.get("metaVariables", {}).get("single", {}).get("NAME", {}) or {}).get("text", "")
+        if re.search(r"^(fake|stub|mock|spy|capture|recording|dummy|noop|regHost|testHost|inMemory)", nm, re.I) or re.search(r"(Stub|Fake|Mock|Spy|Recorder|Capture)$", nm):
+            stub_structs.append(nm)
+
+    newly_declared_stubs = [
+        nm for nm in stub_structs
+        if re.search(rf"\btype\s+{re.escape(nm)}\s+struct\b", added_text)
+    ]
+
+    has_real_io = bool(re.search(r"\b(httptest\.NewServer|net\.Listen|sqlite|OpenDB|NewStore|sql\.Open|newWxiPadGrayboxServer|newTestSlaveWithServer)\b", content))
+    has_recorder_only = bool(re.search(r"\bhttptest\.NewRecorder\b", content)) and not has_real_io
+
+    method_matches = ast_grep_matches(
+        "go",
+        added_text if "package " in added_text else f"package p\n{added_text}",
+        "func ($R $T) $M($$$) $$$",
+    )
+    stub_methods_added = 0
+    for m in method_matches:
+        t_txt = (m.get("metaVariables", {}).get("single", {}).get("T", {}) or {}).get("text", "").lstrip("*")
+        if t_txt in stub_structs:
+            stub_methods_added += 1
+
+    has_mock_interaction = bool(
+        (newly_declared_stubs or stub_methods_added >= 2)
+        and re.search(r"\b(calls|called|invocations|callCount|recorded|captured|posts|sent|requests|mu\.Lock|gotReq)\b", added_text)
+    )
+
+    if (newly_declared_stubs and (stub_methods_added >= 2 or has_mock_interaction or not has_real_io)) or (stub_methods_added >= 3):
+        names = sorted(set(newly_declared_stubs or stub_structs))[:4]
+        findings.append({
+            "rule": "mock-stub-interaction",
+            "file": rel_path,
+            "detail": f"hand-rolled in-process stub/fake ({', '.join(names)}) in package {pkg}",
+        })
+
+    # 2. Package-level var monkeypatching with defer/t.Cleanup restore
+    if re.search(r"\b(orig|old|prev|previous|saved)\w*\s*:=\s*[a-zA-Z_]\w*", added_text) and re.search(r"(t\.Cleanup|defer\s+func)", added_text):
+        findings.append({
+            "rule": "mock-stub-interaction",
+            "file": rel_path,
+            "detail": "package-var monkeypatching with defer/Cleanup restore (use external wire seam instead)",
+        })
+
+    # 3. Static catalog / constant mapping check
+    if "known_tools" in os.path.basename(rel_path) or re.search(r"\bknownTools\b", added_text):
+        findings.append({
+            "rule": "static-catalog-test",
+            "file": rel_path,
+            "detail": "testing static tool/constant catalog mapping",
+        })
+
+    # 4. Same-package whitebox access to unexported stateful prod symbols
+    unexp_hits = []
+    if not is_ext_pkg and repo:
+        pkg_dir = os.path.dirname(rel_path)
+        prod_funcs, prod_types = set(), set()
+        if ref:
+            ls_out, _ = run_git(repo, "ls-tree", "--name-only", ref, (pkg_dir + "/") if pkg_dir else "")
+            prod_files = [p for p in ls_out.splitlines() if p.endswith(".go") and not p.endswith("_test.go")]
+            def read_prod(p):
+                out, _ = run_git(repo, "show", f"{ref}:{p}")
+                return out
+        else:
+            full_dir = os.path.join(repo, pkg_dir)
+            prod_files = [
+                os.path.join(pkg_dir, f) for f in (os.listdir(full_dir) if os.path.isdir(full_dir) else [])
+                if f.endswith(".go") and not f.endswith("_test.go")
+            ]
+            def read_prod(p):
+                try:
+                    return open(os.path.join(repo, p), errors="ignore").read()
+                except OSError:
+                    return ""
+
+        for pf in prod_files:
+            pc = read_prod(pf)
+            for m in re.finditer(r"^\s*func\s+\([^)]+\)\s*([a-z]\w*)\s*\(", pc, re.M):
+                prod_funcs.add(m.group(1))
+            for m in re.finditer(r"^\s*func\s+([a-z]\w*)\s*\(([^)]*)\)", pc, re.M):
+                fn_name, params = m.group(1), m.group(2)
+                if re.search(r"(context\.|http\.|sql\.|LoginData|Client|Server|Conn|Session|Store|DB|Request|Pool|Manager|Worker|Service|\*)", params) or re.match(r"^(build|send|handle|process|fetch|upload|download|awaken|renew|heartbeat)", fn_name):
+                    prod_funcs.add(fn_name)
+            for m in re.finditer(r"^\s*type\s+([a-z]\w*)\s+struct", pc, re.M):
+                prod_types.add(m.group(1))
+
+        for fn in sorted(prod_funcs):
+            if re.search(rf"\b{re.escape(fn)}\s*\(", added_text):
+                unexp_hits.append(fn)
+        for ty in sorted(prod_types):
+            if re.search(rf"\b{re.escape(ty)}\b", added_text):
+                unexp_hits.append(f"type:{ty}")
+
+        if unexp_hits:
+            findings.append({
+                "rule": "whitebox-private",
+                "file": rel_path,
+                "detail": f"same-package test accesses unexported prod symbol(s): {', '.join(unexp_hits[:5])}",
+            })
+
+    is_pure = (
+        not has_real_io
+        and not has_recorder_only
+        and not stub_structs
+        and not findings
+        and (
+            bool(PURE_PATH_HINT_RE.search(rel_path))
+            or (is_ext_pkg and not re.search(r"\b(http\.|net\.|os\.Open|sql\.|context\.WithTimeout|time\.Sleep|go\s+func)\b", content))
+        )
+    )
+    layer = "pure-logic" if is_pure else ("graybox" if has_real_io and not findings else "unit")
+    return {"path": rel_path, "layer": layer, "pure": is_pure, "findings": findings}
+
+
+def analyze_python_file(rel_path, content, added_lines):
+    added_text = "\n".join(added_lines)
+    findings = []
+
+    priv_calls = [
+        m.group(1) + "." + m.group(2)
+        for m in re.finditer(r"\b([A-Za-z_]\w*)\.(_[a-z][a-z0-9_]*)\s*\(", added_text)
+        if m.group(1) not in ("self", "cls", "super") and not m.group(2).startswith("__")
+    ]
+    if priv_calls:
+        findings.append({
+            "rule": "whitebox-private",
+            "file": rel_path,
+            "detail": f"calls private production method(s): {', '.join(sorted(set(priv_calls))[:5])}",
+        })
+
+    has_patch = bool(re.search(r"\b(unittest\.mock|MagicMock|@patch|mock\.patch|monkeypatch\.setattr|assert_called)\b", added_text))
+    # Only flag Fake/Mock/Stub classes when injected into production attributes (not localhost HTTPServer wire fakes!)
+    has_http_fake_server = bool(re.search(r"\b(BaseHTTPRequestHandler|ThreadingHTTPServer|HTTPServer)\b", added_text))
+    has_fake_attr_inject = bool(
+        not has_http_fake_server
+        and re.search(r"class\s+(Fake|Mock|Stub)\w+", added_text)
+        and re.search(r"\.\w+\s*=\s*\w+", added_text)
+    )
+    if has_patch or has_fake_attr_inject:
+        findings.append({
+            "rule": "mock-stub-interaction",
+            "file": rel_path,
+            "detail": "in-process mock/patch or fake attribute injection instead of boundary seam",
+        })
+
+    has_io = bool(re.search(r"\b(subprocess\.run|HTTPServer|ThreadingHTTPServer|urlopen|requests\.|start_graybox_broker)\b", content))
+    is_pure = (not has_io and not findings)
+    layer = "e2e" if E2E_PATH_RE.search(rel_path) else ("pure-logic" if is_pure else ("graybox" if has_io and not findings else "unit"))
+    return {"path": rel_path, "layer": layer, "pure": is_pure, "findings": findings}
+
+
+def analyze_js_ts_file(rel_path, content, added_lines):
+    added_text = "\n".join(added_lines)
+    findings = []
+    if E2E_PATH_RE.search(rel_path):
+        return {"path": rel_path, "layer": "e2e", "pure": False, "findings": []}
+
+    if re.search(r"\b(vi\.fn|vi\.spyOn|jest\.fn|jest\.spyOn|mockImplementation|toHaveBeenCalled|sinon\.)\b", added_text):
+        findings.append({
+            "rule": "mock-stub-interaction",
+            "file": rel_path,
+            "detail": "JS/TS spy/mock interaction test",
+        })
+
+    has_io = bool(re.search(r"\b(fetch\(|supertest|createServer|http\.request|spawnSync|execFileSync)\b", content))
+    is_pure = (not has_io and not findings)
+    layer = "pure-logic" if is_pure else ("graybox" if has_io and not findings else "unit")
+    return {"path": rel_path, "layer": layer, "pure": is_pure, "findings": findings}
+
+
+def analyze_swift_file(repo, ref, rel_path, content, added_lines):
+    added_text = "\n".join(added_lines)
+    findings = []
+    m_imp = re.search(r"@testable\s+import\s+(\w+)", content)
+    if m_imp and repo:
+        mod = m_imp.group(1)
+        internal_syms = set()
+        if ref:
+            ls_out, _ = run_git(repo, "ls-tree", "-r", "--name-only", ref)
+            src_files = [p for p in ls_out.splitlines() if f"/{mod}/" in p and p.endswith(".swift") and "Tests" not in p]
+            def rd(p):
+                out, _ = run_git(repo, "show", f"{ref}:{p}")
+                return out
+        else:
+            src_files = []
+            for root, _, fns in os.walk(repo):
+                if "Tests" in root or ".build" in root:
+                    continue
+                for fn in fns:
+                    full = os.path.join(root, fn)
+                    if fn.endswith(".swift") and f"/{mod}/" in full:
+                        src_files.append(full)
+            def rd(p):
+                try:
+                    return open(p, errors="ignore").read()
+                except OSError:
+                    return ""
+
+        for sf in src_files:
+            for line in rd(sf).splitlines():
+                m = re.match(r"^\s*(?:internal\s+)?(?:static\s+)?func\s+([a-zA-Z_]\w*)\s*\(", line)
+                if m and not re.search(r"\b(public|open|private|fileprivate)\b", line):
+                    internal_syms.add(m.group(1))
+        called_internal = [s for s in sorted(internal_syms) if re.search(rf"\b{re.escape(s)}\s*\(", added_text)]
+        if called_internal:
+            findings.append({
+                "rule": "whitebox-private",
+                "file": rel_path,
+                "detail": f"Swift @testable import calls internal symbol(s): {', '.join(called_internal[:5])}",
+            })
+
+    has_corpus = bool(re.search(r"(testdata/pdfs|URL\(fileURLWithPath)", content))
+    is_pure = not findings
+    layer = "graybox" if has_corpus else "pure-logic"
+    return {"path": rel_path, "layer": layer, "pure": is_pure, "findings": findings}
+
+
+def analyze_ruby_file(rel_path, content, added_lines):
+    added_text = "\n".join(added_lines)
+    findings = []
+    if E2E_PATH_RE.search(rel_path):
+        return {"path": rel_path, "layer": "e2e", "pure": False, "findings": []}
+    if re.search(r"\b(instance_double|double\(|allow\([^)]+\)\.to\s+receive|expect\([^)]+\)\.to\s+receive|allow_any_instance_of)\b", added_text):
+        findings.append({
+            "rule": "mock-stub-interaction",
+            "file": rel_path,
+            "detail": "RSpec double / receive stubbing in non-request spec",
+        })
+    return {"path": rel_path, "layer": "unit", "pure": False, "findings": findings}
+
+
+def analyze_file(repo, ref, rel_path, content, added_lines, allowlist):
+    if rel_path.endswith(".go"):
+        res = analyze_go_file(repo, ref, rel_path, content, added_lines)
+    elif rel_path.endswith(".py"):
+        res = analyze_python_file(rel_path, content, added_lines)
+    elif re.search(r"\.(ts|tsx|js|jsx|mjs|cjs)$", rel_path):
+        res = analyze_js_ts_file(rel_path, content, added_lines)
+    elif rel_path.endswith(".swift"):
+        res = analyze_swift_file(repo, ref, rel_path, content, added_lines)
+    elif rel_path.endswith(".rb"):
+        res = analyze_ruby_file(rel_path, content, added_lines)
+    elif rel_path.endswith(".sh"):
+        res = {"path": rel_path, "layer": "e2e" if E2E_PATH_RE.search(rel_path) else "graybox", "pure": False, "findings": []}
+    else:
+        res = {"path": rel_path, "layer": "unit", "pure": False, "findings": []}
+
+    added_text = "\n".join(added_lines)
+    res["findings"] = [
+        f for f in res["findings"]
+        if not is_exempt(rel_path, f["rule"], added_text, allowlist)
+    ]
+    return res
+
+
+def apply_commit_rules(file_results, added_by_file, allowlist):
+    violations = []
+    for r in file_results:
+        violations.extend(r["findings"])
+
+    e2e_files = [r["path"] for r in file_results if r["layer"] == "e2e"]
+    lower_non_pure = [
+        r["path"] for r in file_results
+        if r["layer"] in ("unit", "graybox")
+        and not r["pure"]
+        and not is_exempt(r["path"], "cross-layer-stack", added_by_file.get(r["path"], ""), allowlist)
+    ]
+    if e2e_files and lower_non_pure:
+        violations.append({
+            "rule": "cross-layer-stack",
+            "file": ", ".join(lower_non_pure[:4]),
+            "detail": f"same diff stacks lower-layer test(s) {lower_non_pure[:3]} alongside E2E {e2e_files[:2]}",
+        })
+
+    if not e2e_files:
+        non_pure_dirs = sorted(set(
+            os.path.dirname(r["path"]) for r in file_results
+            if not r["pure"]
+            and not is_exempt(r["path"], "multi-pkg-unit-stack", added_by_file.get(r["path"], ""), allowlist)
+        ))
+        if len(non_pure_dirs) >= 3:
+            violations.append({
+                "rule": "multi-pkg-unit-stack",
+                "file": ", ".join(non_pure_dirs[:4]),
+                "detail": f"adds non-pure tests across {len(non_pure_dirs)} packages without a single E2E/graybox entry",
+            })
+    return violations
+
+
+def check_commit_range(repo, base, head):
+    allowlist = load_allowlist(repo)
+    files_out, rc = run_git(repo, "diff", "--name-only", "--diff-filter=ACMR", base, head)
+    if rc != 0:
+        return {"error": f"git diff failed for {base}..{head}", "files": [], "violations": []}
+    test_files = [f.strip() for f in files_out.splitlines() if f.strip() and TEST_FILE_RE.search(f.strip())]
+    if not test_files:
+        return {"files": [], "violations": []}
+
+    file_results = []
+    added_by_file = {}
+    for tf in test_files:
+        diff_out, _ = run_git(repo, "diff", "-U0", base, head, "--", tf)
+        added = [l[1:] for l in diff_out.splitlines() if l.startswith("+") and not l.startswith("+++")]
+        if not added:
+            continue
+        content, _ = run_git(repo, "show", f"{head}:{tf}")
+        added_by_file[tf] = "\n".join(added)
+        file_results.append(analyze_file(repo, head, tf, content, added, allowlist))
+
+    return {"files": file_results, "violations": apply_commit_rules(file_results, added_by_file, allowlist)}
+
+
+def check_staged(repo):
+    allowlist = load_allowlist(repo)
+    files_out, rc = run_git(repo, "diff", "--cached", "--name-only", "--diff-filter=ACMR")
+    if rc != 0:
+        return {"files": [], "violations": []}
+    test_files = [f.strip() for f in files_out.splitlines() if f.strip() and TEST_FILE_RE.search(f.strip())]
+    if not test_files:
+        return {"files": [], "violations": []}
+
+    file_results = []
+    added_by_file = {}
+    for tf in test_files:
+        diff_out, _ = run_git(repo, "diff", "--cached", "-U0", "--", tf)
+        added = [l[1:] for l in diff_out.splitlines() if l.startswith("+") and not l.startswith("+++")]
+        if not added:
+            continue
+        content, _ = run_git(repo, "show", f":{tf}")
+        added_by_file[tf] = "\n".join(added)
+        file_results.append(analyze_file(repo, None, tf, content, added, allowlist))
+
+    return {"files": file_results, "violations": apply_commit_rules(file_results, added_by_file, allowlist)}
+
+
+def check_working_tree(repo):
+    allowlist = load_allowlist(repo)
+    files_out, rc = run_git(repo, "status", "--porcelain")
+    if rc != 0:
+        return {"files": [], "violations": []}
+    test_files = []
+    for line in files_out.splitlines():
+        if not line.strip():
+            continue
+        status = line[:2]
+        path = line[3:].strip().strip('"')
+        if " -> " in path:
+            path = path.split(" -> ")[-1]
+        if TEST_FILE_RE.search(path) and "D" not in status:
+            test_files.append((status, path))
+    if not test_files:
+        return {"files": [], "violations": []}
+
+    file_results = []
+    added_by_file = {}
+    for status, tf in test_files:
+        full = os.path.join(repo, tf)
+        if not os.path.isfile(full):
+            continue
+        content = open(full, errors="ignore").read()
+        if status == "??":
+            added = content.splitlines()
+        else:
+            diff_out, _ = run_git(repo, "diff", "HEAD", "-U0", "--", tf)
+            added = [l[1:] for l in diff_out.splitlines() if l.startswith("+") and not l.startswith("+++")]
+            if not added:
+                added = content.splitlines()
+        added_by_file[tf] = "\n".join(added)
+        file_results.append(analyze_file(repo, None, tf, content, added, allowlist))
+
+    return {"files": file_results, "violations": apply_commit_rules(file_results, added_by_file, allowlist)}
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Cross-language commit-aware test discipline guard")
+    ap.add_argument("--repo", default=".")
+    ap.add_argument("--base", default="")
+    ap.add_argument("--head", default="HEAD")
+    ap.add_argument("--staged", action="store_true")
+    ap.add_argument("--working-tree", action="store_true")
+    ap.add_argument("--check-file", default="")
+    ap.add_argument("--json", action="store_true")
+    args = ap.parse_args()
+
+    repo = os.path.abspath(args.repo)
+    if args.check_file:
+        content = sys.stdin.read()
+        rel = os.path.relpath(args.check_file, repo) if os.path.isabs(args.check_file) else args.check_file
+        if not TEST_FILE_RE.search(rel):
+            out = {"files": [], "violations": []}
+        else:
+            allowlist = load_allowlist(repo)
+            res = analyze_file(repo, None, rel, content, content.splitlines(), allowlist)
+            out = {"files": [res], "violations": res["findings"]}
+    elif args.staged:
+        out = check_staged(repo)
+    elif args.working_tree:
+        out = check_working_tree(repo)
+    else:
+        base = args.base or "HEAD~1"
+        out = check_commit_range(repo, base, args.head)
+
+    if args.json:
+        print(json.dumps(out, indent=2, ensure_ascii=False))
+    else:
+        if not out["violations"]:
+            print("[agent-testguard] OK (0 violations)")
+        else:
+            print(f"[agent-testguard] {len(out['violations'])} violation(s) detected:")
+            for v in out["violations"]:
+                print(f"  - [{v['rule']}] {v['file']}: {v['detail']}")
+            print(
+                "Fix: consolidate to the single highest blackbox/graybox entry point "
+                "(<=15s targeted run), remove hand-rolled stubs/whitebox peeking, or register "
+                "a structured exemption in testguard-allowlist.yaml / `testguard:exempt <reason>`."
+            )
+    sys.exit(1 if out["violations"] else 0)
+
+
+if __name__ == "__main__":
+    main()
