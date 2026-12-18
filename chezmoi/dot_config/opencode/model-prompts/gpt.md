@@ -1,0 +1,2 @@
+- 禁止用 SHA-256 或文件哈希做防御性校验或「证明文件未改」（除非需求明确涉及密码学签名、校验和协议或内容寻址存储）。
+- 验收与变更核对统一使用 `git status` / `git diff`；不要在命令、脚本、测试、验收证据或清单 JSON 中生成或写入 sha256（包括 `sha256sum`、`shasum`、Python `hashlib`、Node `crypto` 等）。
