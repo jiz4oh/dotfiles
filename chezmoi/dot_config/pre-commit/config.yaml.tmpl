@@ -1,12 +1,6 @@
 repos:
   - repo: local
     hooks:
-      - id: restore-eol-only-changes
-        name: Restore EOL-only staged changes
-        entry: "{{ .chezmoi.homeDir }}/bin/restore_eol_only_changes"
-        language: system
-        pass_filenames: false
-
       - id: check-migration-timestamps
         name: Check Rails migration timestamps
         entry: "{{ .chezmoi.homeDir }}/bin/check_migration_timestamps"
