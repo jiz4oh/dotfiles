@@ -1,0 +1,22 @@
+{
+  "rules": [
+    {
+      "id": "deepseek-v4.1-flash",
+      "match": {
+        "modelBaseRegex": "^deepseek-v4\\.1-flash(?:$|[-:])"
+      },
+      "excludeAgents": ["reviewer"],
+      "excludeVariants": ["max"],
+      "hooks": ["context", "compaction", "generate", "title"],
+      "promptFile": "deepseek-v4.1-flash.md"
+    },
+    {
+      "id": "gpt-no-defensive-sha256",
+      "match": {
+        "modelBaseRegex": "(?:^|[-_.]|chat)gpt(?:$|[-_.\\d])"
+      },
+      "hooks": ["context", "compaction", "generate"],
+      "promptFile": "gpt.md"
+    }
+  ]
+}
