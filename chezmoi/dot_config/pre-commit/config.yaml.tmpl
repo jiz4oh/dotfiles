@@ -7,3 +7,9 @@ repos:
         language: system
         files: '(^|/)db/migrate/[0-9]{14}_[^/]+\.rb$'
         pass_filenames: false
+      - id: agent-testguard
+        name: Agent test discipline guard
+        entry: "{{ .chezmoi.homeDir }}/bin/agent-testguard --repo . --staged"
+        language: system
+        files: '(_test\.go$|\.test\.(ts|tsx|js|jsx|mjs|cjs)$|\.spec\.(ts|tsx|js|jsx|mjs|cjs)$|Tests?\.swift$|(^|/)test_[^/]+\.py$|_test\.py$|_spec\.rb$|_test\.sh$|(^|/)tests/[^/]+\.(mjs|js|ts|py|sh)$|(^|/)test/[^/]+\.(ts|js|mjs|py|sh)$)'
+        pass_filenames: false
