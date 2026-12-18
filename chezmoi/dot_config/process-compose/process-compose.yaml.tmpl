@@ -7,14 +7,9 @@ version: "0.5"
 processes:
 {{- if $features.agentTools }}
   opencode:
-    description: opencode API/web server，OpenChamber 等客户端连接 127.0.0.1:4096
+    description: opencode API/web server，本地客户端连接 127.0.0.1:4096
     command: opencode-server
     working_dir: {{ .chezmoi.homeDir }}
-{{- $openchamberConfig := joinPath .chezmoi.homeDir ".config/openchamber/opencode.managed.json" }}
-{{- if stat $openchamberConfig }}
-    environment:
-      - "OPENCODE_CONFIG={{ $openchamberConfig }}"
-{{- end }}
     log_location: {{ $state }}/opencode.log
     availability:
       restart: always

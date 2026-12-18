@@ -10,7 +10,7 @@ description: 在本 chezmoi 仓库中新增或调整 agent skill、原生 plugin
 - 共享 skill：登记在 `chezmoi/.chezmoiexternals/skills.toml.tmpl`，由
   `scripts/install_skills` 链接到 `~/.agents/skills`。
 - 原生 plugin：登记在 `chezmoi/.chezmoidata/plugins.toml`，由目标 agent 的
-  原生机制安装。当前支持 Codex 和 OpenCode（OpenChamber 的运行时）。
+  原生机制安装。当前支持 Codex 和 OpenCode。
 
 ## 先判断类型
 
@@ -77,8 +77,7 @@ codex plugin add <plugin>@<marketplace>
 
 OpenCode v2 记录使用 `agent = "opencode"` 和 `plugin` 包名或适配目录；
 `./` 开头的路径相对仓库根目录解析。`scripts/install_plugins` 会把目标追加到
-`~/.config/opencode/opencode.json` 的 `plugins` 数组，并保留其他配置；
-OpenChamber 由 OpenCode 加载该目标。没有 OpenCode 原生实现时不增加 OpenCode
+`~/.config/opencode/opencode.json` 的 `plugins` 数组，并保留其他配置。没有 OpenCode 原生实现时不增加 OpenCode
 记录；不要把 Codex plugin 名称原样当作 OpenCode 包。OpenCode 同时从
 `~/.agents/skills` 发现共享 skill。
 
@@ -111,7 +110,7 @@ codex plugin marketplace list --json
 codex plugin list --json
 ```
 
-OpenCode / OpenChamber 用 `scripts/install_plugins --opencode-only` 定向同步，
+OpenCode 用 `scripts/install_plugins --opencode-only` 定向同步，
 再核对 `~/.config/opencode/opencode.json` 的 `plugins` 数组。新插件在 OpenCode
 下一次启动时加载；不要为了验证而中断正在运行的会话。
 
