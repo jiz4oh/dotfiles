@@ -3,14 +3,12 @@
 import argparse
 import json
 import os
-import shlex
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 
-SUPPORTED_AGENTS = {"codex", "opencode"}
+SUPPORTED_AGENTS = {"opencode"}
 
 
 def load_plugins(source_dir, timeout):
@@ -36,7 +34,6 @@ def load_plugins(source_dir, timeout):
         raise ValueError("plugin registry must contain a plugins array")
 
     plugin_ids = set()
-    marketplace_specs = {}
     for index, entry in enumerate(entries, 1):
         if not isinstance(entry, dict):
             raise ValueError(f"plugin entry {index} must be a table")
@@ -46,14 +43,9 @@ def load_plugins(source_dir, timeout):
         agent = entry["agent"]
         if "opencode" in entry:
             raise ValueError(f"plugin entry {index} mixes agent-specific fields")
-        if agent == "codex":
-            missing = [field for field in ("marketplace", "source") if not isinstance(entry.get(field), str)]
-            if missing:
-                raise ValueError(f"Codex plugin entry {index} is missing string fields: {', '.join(missing)}")
-            plugin_id = f"codex:{entry['plugin']}@{entry['marketplace']}"
-        elif agent == "opencode":
+        if agent == "opencode":
             if any(field in entry for field in ("marketplace", "source", "ref", "sparse_paths")):
-                raise ValueError(f"OpenCode plugin entry {index} has Codex-only fields")
+                raise ValueError(f"OpenCode plugin entry {index} has unsupported marketplace fields")
             plugin_id = f"opencode:{entry['plugin']}"
         else:
             plugin_id = f"{agent}:{entry['plugin']}"
@@ -69,103 +61,8 @@ def load_plugins(source_dir, timeout):
         ref = entry.get("ref")
         if ref is not None and not isinstance(ref, str):
             raise ValueError(f"plugin entry {plugin_id} has a non-string ref")
-        if agent == "codex":
-            marketplace = entry["marketplace"]
-            spec = (entry["source"], ref, tuple(entry.get("sparse_paths", [])))
-            previous = marketplace_specs.setdefault(marketplace, spec)
-            if previous != spec:
-                raise ValueError(f"marketplace {marketplace} has conflicting source settings")
 
     return entries
-
-
-def marketplace_add_command(binary, entry):
-    command = [binary, "plugin", "marketplace", "add", entry["source"]]
-    if entry.get("ref"):
-        command.extend(["--ref", entry["ref"]])
-    for sparse_path in entry.get("sparse_paths", []):
-        command.extend(["--sparse", sparse_path])
-    return command
-
-
-def marketplace_upgrade_command(binary, marketplace):
-    return [binary, "plugin", "marketplace", "upgrade", marketplace]
-
-
-def plugin_add_command(binary, entry):
-    return [binary, "plugin", "add", f"{entry['plugin']}@{entry['marketplace']}"]
-
-
-def print_command(command, *, dry_run):
-    prefix = "would run" if dry_run else "run"
-    print(f"{prefix}: {shlex.join(command)}")
-
-
-def run(command, *, dry_run, timeout):
-    print_command(command, dry_run=dry_run)
-    if dry_run:
-        return
-    subprocess.run(command, check=True, timeout=timeout)
-
-
-def codex_json(binary, arguments, timeout):
-    command = [binary, "plugin", *arguments, "--json"]
-    result = subprocess.run(
-        command,
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-    )
-    try:
-        return json.loads(result.stdout)
-    except json.JSONDecodeError as error:
-        raise RuntimeError(f"Codex returned invalid JSON for {shlex.join(command)}") from error
-
-
-def existing_marketplaces(binary, timeout):
-    document = codex_json(binary, ["marketplace", "list"], timeout)
-    return {
-        item.get("name"): item
-        for item in document.get("marketplaces", [])
-        if item.get("name")
-    }
-
-
-def sync_codex(entries, *, binary, dry_run, timeout):
-    entries = [entry for entry in entries if entry["agent"] == "codex"]
-    if not entries:
-        return
-
-    if dry_run:
-        marketplaces = {}
-    else:
-        marketplaces = existing_marketplaces(binary, timeout)
-
-    upgraded = set()
-    for entry in entries:
-        marketplace = entry["marketplace"]
-        existing = marketplaces.get(marketplace)
-        if existing is None:
-            run(marketplace_add_command(binary, entry), dry_run=dry_run, timeout=timeout)
-            marketplaces[marketplace] = {"name": marketplace, "marketplaceSource": {"source": entry["source"]}}
-        else:
-            actual_source = existing.get("marketplaceSource", {}).get("source")
-            if actual_source != entry["source"]:
-                print(
-                    f"warn: skip {entry['plugin']}@{marketplace}: "
-                    f"configured source is {actual_source!r}, desired {entry['source']!r}",
-                    file=sys.stderr,
-                )
-                continue
-
-        if marketplace not in upgraded:
-            run(marketplace_upgrade_command(binary, marketplace), dry_run=dry_run, timeout=timeout)
-            upgraded.add(marketplace)
-
-        # Codex has no separate plugin upgrade command; re-running `add` is the
-        # native install/update path after the marketplace snapshot is refreshed.
-        run(plugin_add_command(binary, entry), dry_run=dry_run, timeout=timeout)
 
 
 def sync_opencode(entries, *, source_dir, config, dry_run):
@@ -210,7 +107,6 @@ def main():
     parser = argparse.ArgumentParser(description="Install and refresh native agent plugins.")
     parser.add_argument("--source", type=Path, default=default_source)
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--codex", default="codex", help="Codex executable")
     parser.add_argument("--opencode-config", type=Path, default=Path.home() / ".config/opencode/opencode.json")
     parser.add_argument("--opencode-only", action="store_true")
     parser.add_argument("--timeout", type=float, default=30.0)
@@ -226,14 +122,7 @@ def main():
     for agent in unsupported:
         print(f"skip unsupported agent: {agent}", file=sys.stderr)
 
-    codex_entries = [entry for entry in entries if entry["agent"] == "codex"]
     try:
-        if codex_entries and not args.opencode_only:
-            binary = args.codex if dry_run else (shutil.which(args.codex) if not Path(args.codex).is_file() else args.codex)
-            if binary is None:
-                print("skip Codex plugins: codex executable is unavailable", file=sys.stderr)
-            else:
-                sync_codex(codex_entries, binary=binary, dry_run=dry_run, timeout=args.timeout)
         sync_opencode(entries, source_dir=args.source.resolve(), config=args.opencode_config.expanduser(), dry_run=dry_run)
     except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, json.JSONDecodeError) as error:
         raise SystemExit(f"plugin sync failed: {error}") from error

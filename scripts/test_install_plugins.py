@@ -40,12 +40,7 @@ class InstallPluginsTest(unittest.TestCase):
             text=True,
         )
 
-        self.assertIn(
-            "would run: codex plugin marketplace add "
-            "https://github.com/DietrichGebert/ponytail.git",
-            result.stdout,
-        )
-        self.assertIn("would run: codex plugin add ponytail@ponytail", result.stdout)
+        self.assertNotIn("codex", result.stdout)
         self.assertNotIn("openviking", result.stdout)
         self.assertIn("OpenCode plugins", result.stdout)
         self.assertIn("@dietrichgebert/ponytail", result.stdout)
@@ -57,7 +52,7 @@ class InstallPluginsTest(unittest.TestCase):
             check=True, capture_output=True, text=True,
         )
         entries = json.loads(result.stdout)
-        self.assertEqual([entry["agent"] for entry in entries], ["codex", "opencode"])
+        self.assertEqual([entry["agent"] for entry in entries], ["opencode"])
         self.assertTrue(all("opencode" not in entry for entry in entries))
         self.assertTrue(all("marketplace" not in entry for entry in entries if entry["agent"] == "opencode"))
 

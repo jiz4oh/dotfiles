@@ -111,8 +111,6 @@ bin/role-payload
 .gemini/
 .config/opencode
 .config/opencode/**
-.codex
-.codex/**
 .hermes
 .hermes/**
 .config/mise/tasks/setup-skills

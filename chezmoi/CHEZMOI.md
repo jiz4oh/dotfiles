@@ -47,7 +47,7 @@ Linux 安装 macOS 应用，也没有新增 Linux Rime 安装流程。基础 she
 - shell、git、tmux、编辑器、格式化工具等简单 dotfiles，使用原生
   `dot_*` 形式管理
 - `~/.config/direnv/direnv.toml`、`~/.config/lemonade.toml`、
-  `~/.codex/AGENTS.md`、`~/.rbenv/default-gems`、
+  `~/.rbenv/default-gems`、
   `~/.snipaste/config.ini`、`~/.hammerspoon/init.lua` 这类单文件或浅层目录
 - `~/.agents`、`~/.vim`、`~/.raycast`、`~/.terminfo`、
   `~/.config/{kitty,rubocop,solargraph,wezterm}`、
@@ -79,13 +79,11 @@ Linux 安装 macOS 应用，也没有新增 Linux Rime 安装流程。基础 she
 
 - 第一方 skill 统一放在 `chezmoi/dot_agents/skills/`，安装到
   `~/.agents/skills/`；Claude Code 继续通过 `~/.claude/skills` 软链接复用，
-  Codex、Gemini CLI 和 OpenCode 直接识别共享目录。
+  Gemini CLI 和 OpenCode 直接识别共享目录。
 - `agents-memory` 的跨客户端命令 hook 安装到
   `~/.agents/hooks/agents-memory`。`scripts/install_agent_memory_hooks.py` 只合并
-  自己标记的 Codex、Claude Code、Gemini CLI hook，保留已有配置；
+  自己标记的 Claude Code、Gemini CLI hook，保留已有配置；
   `run_after_32_install_agent_memory_hooks.sh.tmpl` 在每次 apply 后幂等执行。
-- Codex 会要求审查新增或变化后的个人 hook 定义；这是它的信任机制，chezmoi
-  只负责安装和更新文件。
 
 ## Shell 与 PATH 策略
 

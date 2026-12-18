@@ -3,12 +3,5 @@
 # are explicitly registered in .chezmoiexternals/skills.toml.tmpl as well.
 
 [[plugins]]
-agent = "codex"
-marketplace = "ponytail"
-plugin = "ponytail"
-source = "https://github.com/DietrichGebert/ponytail.git"
-shared_skills = []
-
-[[plugins]]
 agent = "opencode"
 plugin = "@dietrichgebert/ponytail"

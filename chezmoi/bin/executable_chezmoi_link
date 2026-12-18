@@ -9,7 +9,7 @@ Usage:
 Example:
   chezmoi_link ~/.hermes/SOUL.md
   chezmoi_link ~/Projects/my-repo
-  chezmoi_link ~/.codex/AGENTS.md --no-apply
+  chezmoi_link ~/.config/opencode/AGENTS.md --no-apply
 EOF
 }
 
