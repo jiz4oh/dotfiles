@@ -67,6 +67,12 @@ minimal execution workflow.
 5. Integrate results and verify the overall outcome.
 6. Report completed work, checks, and unresolved risks.
 
+When encountering an obstacle within task scope, try alternative approaches and
+keep making progress instead of stopping prematurely; if part of the task is
+genuinely blocked by missing permissions, credentials, or external constraints,
+complete all remaining unblocked work and report the exact blocker and remaining
+gap.
+
 ## Tool Calls
 
 Each tool round trip costs a full model turn; minimize turns, not commands.

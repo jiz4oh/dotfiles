@@ -47,9 +47,9 @@ opencode:
       - openai
       - deepseek
 
-    # The official ponytail plugin (plugins.toml) injects the ruleset every turn;
-    # hide its `ponytail` skill from agents so they don't load the same rules again.
-    # ponytail-debt/gain/help are plugin-registered too and never model-loaded.
+    # Keep ponytail skills hidden from OpenCode: ~/.agents/skills/ponytail*
+    # (synced by magpie for other agents) lack disable-model-invocation and
+    # would otherwise be auto-loaded on coding tasks after removing the plugin.
     permissions:
       - action: skill
         resource: ponytail

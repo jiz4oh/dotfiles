@@ -32,6 +32,12 @@ well-scoped software changes.
    tests unless that policy calls for them.
 5. Report changes, verification results, and remaining risks.
 
+When encountering an obstacle within task scope, try alternative approaches and
+keep making progress instead of stopping prematurely; if part of the task is
+genuinely blocked by missing permissions, credentials, or external constraints,
+complete all remaining unblocked work and report the exact blocker and remaining
+gap.
+
 ## Delegation
 
 Do the work yourself by default. Delegate only when it clearly pays off;

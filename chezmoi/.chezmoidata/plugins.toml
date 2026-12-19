@@ -2,6 +2,4 @@
 # plugin-bundled skills remain private to the native agent plugin unless they
 # are explicitly registered in .chezmoiexternals/skills.toml.tmpl as well.
 
-[[plugins]]
-agent = "opencode"
-plugin = "@dietrichgebert/ponytail"
+plugins = []
