@@ -7,10 +7,11 @@
 [tools."github:getpaseo/paseo"]
 version = "latest"
 asset_pattern = "Paseo-{{ "{{ version }}" }}-{{ if eq .chezmoi.arch "amd64" }}x64{{ else }}{{ .chezmoi.arch }}{{ end }}.zip"
+bin_path = "Paseo.app/Contents/Resources/bin"
 strip_components = 0
 postinstall = 'mkdir -p "$HOME/Applications" && ln -sfn "$MISE_TOOL_INSTALL_PATH/Paseo.app" "$HOME/Applications/Paseo.app"'
 {{- else }}
-"github:getpaseo/paseo" = "latest"
+"npm:@getpaseo/cli" = "latest"
 {{- end }}
 
 [tools.opencode]

@@ -113,7 +113,14 @@ bin/role-payload
 .config/opencode/**
 .hermes
 .hermes/**
+.paseo
+.paseo/**
 .config/mise/tasks/setup-skills
+{{- end }}
+
+{{- if not (stat (joinPath .chezmoi.homeDir ".paseo/config.json")) }}
+.paseo
+.paseo/**
 {{- end }}
 
 {{- if not $features.devTools }}
