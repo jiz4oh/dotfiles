@@ -1,12 +1,15 @@
 packages:
   darwin:
     taps:
+      - electrikmilk/cherri
       - localsend/localsend
       - steipete/tap
       - universal-ctags/universal-ctags
       - wxtsky/tap
     brews:
       - name: bash-completion
+      - name: electrikmilk/cherri/cherri
+        group: devTools
       - name: git
       - name: gnupg
       - name: httpie
