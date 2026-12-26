@@ -1,0 +1,20 @@
+{{- /* chezmoi:modify-template */ -}}
+
+{{- $current := dict -}}
+{{- if ne (trim .chezmoi.stdin) "" -}}
+  {{- $current = fromJson .chezmoi.stdin -}}
+{{- end -}}
+
+{{- $days := 0 -}}
+{{- if hasKey $current "cleanupPeriodDays" -}}
+  {{- $raw := get $current "cleanupPeriodDays" -}}
+  {{- if or (kindIs "int" $raw) (kindIs "int64" $raw) (kindIs "float64" $raw) -}}
+    {{- $days = int $raw -}}
+  {{- end -}}
+{{- end -}}
+
+{{- if lt $days 185 -}}
+  {{- $_ := set $current "cleanupPeriodDays" 365 -}}
+{{- end -}}
+
+{{ $current | toPrettyJson -}}
