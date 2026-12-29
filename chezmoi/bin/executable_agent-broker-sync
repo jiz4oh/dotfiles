@@ -109,6 +109,7 @@ fi
 # Build server config.env & client broker-client.env safely via Python
 # (fail-closed on missing required fields; never prints secret values)
 python3 - "$ITEM_JSON" "$CF_JSON" "$RENDERED_ENV" "$RENDERED_CLIENT" "$LOCAL_POLICY_DEFAULT" "$VAULT" "$BROKER_ITEM" "$CF_ITEM" <<'PY'
+import hmac
 import json
 import pathlib
 import re
@@ -178,6 +179,17 @@ if broker_listen.startswith(("http://", "https://")):
 
 broker_url = pick([broker_fields], "broker_url", default=f"http://{broker_listen}")
 
+broker_approver_secret = pick([broker_fields], "broker_approver_secret")
+if broker_approver_secret:
+    if hmac.compare_digest(broker_approver_secret, required["BROKER_SHARED_SECRET"]):
+        sys.stderr.write(
+            f"[agent-broker-sync][error] broker_approver_secret in {vault}/{item_name} "
+            "must NOT equal broker_shared_secret; aborting fail-closed without modifying target.\n"
+        )
+        sys.exit(1)
+
+broker_claim_grace_sec = pick([broker_fields], "broker_claim_grace_sec")
+
 ordered.extend([
     ("BROKER_LISTEN", broker_listen),
     ("BROKER_SHARED_SECRET", required["BROKER_SHARED_SECRET"]),
@@ -188,6 +200,10 @@ ordered.extend([
     ("AGENT_AUTH_TOKEN_CACHE", "/var/lib/agent-broker/github-app-token.json"),
     ("GSC_SERVICE_ACCOUNT_FILE", "/etc/agent-broker/gsc-service-account.json"),
 ])
+if broker_approver_secret:
+    ordered.append(("BROKER_APPROVER_SECRET", broker_approver_secret))
+if broker_claim_grace_sec:
+    ordered.append(("BROKER_CLAIM_GRACE_SEC", broker_claim_grace_sec))
 
 # Cloudflare: prefer dedicated `broker-cloudflare` item, fallback to `agent-broker` item
 cf_token = pick(
@@ -252,6 +268,11 @@ print("BROKER_LISTEN=" + broker_listen)
 print("AGENT_BROKER_URL=" + broker_url)
 if cf_fields:
     print(f"CF_SOURCE=1Password:{vault}/{cf_item_name}")
+if not broker_approver_secret:
+    sys.stderr.write(
+        f"[agent-broker-sync][warn] broker_approver_secret not found in {vault}/{item_name}; "
+        "approver SSE channel will remain disabled\n"
+    )
 if not ha_token:
     sys.stderr.write("[agent-broker-sync][warn] ha_token not found in 1Password item\n")
 if not cf_token:

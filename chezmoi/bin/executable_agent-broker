@@ -14,7 +14,9 @@ import html
 import json
 import os
 import re
+import select
 import shlex
+import signal
 import socket
 import subprocess
 import sys
@@ -28,7 +30,7 @@ import uuid
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 DEFAULT_CONFIG_FILE = Path.home() / ".config" / "agent-broker" / "config.env"
 DEFAULT_POLICY_FILE = Path.home() / ".config" / "agent-broker" / "actions.json"
@@ -70,8 +72,13 @@ def load_env_file(path: Path) -> dict[str, str]:
         "TG_BOT_TOKEN",
         "TG_ALLOWED_USER_ID",
         "TG_CHAT_ID",
+        "TG_API_BASE",
+        "TG_POLL_TIMEOUT",
         "BROKER_LISTEN",
         "BROKER_SHARED_SECRET",
+        "BROKER_APPROVER_SECRET",
+        "BROKER_CLAIM_GRACE_SEC",
+        "BROKER_REQUIRE_ACTOR_ID",
         "BROKER_POLICY_FILE",
         "BROKER_LOCAL_POLICY_FILE",
         "BROKER_STAGING_DIR",
@@ -390,7 +397,38 @@ class PendingRequest:
     message_id: int | None = None
     decision: str | None = None  # approved | approved_auto | rejected | expired
     oneshot: bool = False
+    kind: str = "request"  # request | exec | propose
+    thread_id: str = ""
+    description: str = ""
+    param_regex: dict[str, str] = field(default_factory=dict)
+    claimed_by: str | None = None
+    nacked_by: set[str] = field(default_factory=set)
+    fallback_active: bool = False
+    decided_by: str | None = None
     event: threading.Event = field(default_factory=threading.Event)
+    claim_event: threading.Event = field(default_factory=threading.Event)
+
+
+@dataclass
+class SSESubscriber:
+    sub_id: str
+    slave_id: str
+    wfile: Any
+    sock: Any
+    write_lock: threading.Lock = field(default_factory=threading.Lock)
+    closed: threading.Event = field(default_factory=threading.Event)
+
+
+def format_decision_label(kind: str, oneshot: bool, decision: str) -> str:
+    if decision == "rejected":
+        return "❌ 已拒绝"
+    if decision == "expired":
+        return "⏱ 已超时（默认拒绝）"
+    if kind == "propose":
+        return "⚡ 已批准（长期免审）" if decision == "approved_auto" else "✅ 已批准（每次确认）"
+    if decision == "approved_auto" and not oneshot:
+        return "⚡ 已批准（后续免审 + 静音审计）"
+    return "✅ 已批准"
 
 
 def format_approval_card(pending: PendingRequest) -> str:
@@ -598,6 +636,9 @@ class TelegramClient:
 
 
 class BrokerState:
+    RECENT_DECISION_TTL_SEC = 300.0
+    RECENT_DECISION_MAX = 1000
+
     def __init__(self, cfg: dict[str, str]) -> None:
         self.cfg = cfg
         self.policy_path = Path(cfg.get("BROKER_POLICY_FILE", str(DEFAULT_POLICY_FILE)))
@@ -605,6 +646,28 @@ class BrokerState:
         self.staging_dir = cfg.get("BROKER_STAGING_DIR", "").strip()
         self.audit_log = Path(cfg.get("BROKER_AUDIT_LOG", str(DEFAULT_AUDIT_LOG)))
         self.shared_secret = cfg.get("BROKER_SHARED_SECRET", "")
+        self.approver_secret = cfg.get("BROKER_APPROVER_SECRET", "").strip()
+        self.approver_enabled = False
+        if self.approver_secret:
+            if hmac.compare_digest(self.approver_secret, self.shared_secret):
+                sys.stderr.write(
+                    "[agent-broker][warn] BROKER_APPROVER_SECRET matches BROKER_SHARED_SECRET; "
+                    "approver SSE channel disabled (fail-closed).\n"
+                )
+                self.write_audit(
+                    {
+                        "event": "approver_channel_misconfigured",
+                        "reason": "approver_secret_equals_shared_secret",
+                    }
+                )
+            else:
+                self.approver_enabled = True
+        try:
+            raw_grace = float(cfg.get("BROKER_CLAIM_GRACE_SEC", "1.5"))
+        except ValueError:
+            raw_grace = 1.5
+        self.claim_grace_sec = max(0.2, min(raw_grace, 10.0))
+        self.require_actor_id = cfg.get("BROKER_REQUIRE_ACTOR_ID", "").strip().lower() in ("1", "true", "yes")
         self.default_timeout = int(cfg.get("BROKER_DEFAULT_TIMEOUT", "300"))
         self.allowed_user_id = cfg.get("TG_ALLOWED_USER_ID", "").strip()
         self.chat_id = (cfg.get("TG_CHAT_ID", "") or self.allowed_user_id).strip()
@@ -614,7 +677,152 @@ class BrokerState:
         self.tg = TelegramClient(bot_token, api_base=tg_api_base) if bot_token else None
         self.lock = threading.Lock()
         self.pending: dict[str, PendingRequest] = {}
+        self.recent_decisions: dict[str, tuple[str, float]] = {}
+        self.subscribers: dict[str, SSESubscriber] = {}
         self.stop_event = threading.Event()
+
+    def register_subscriber(self, sub: SSESubscriber) -> None:
+        with self.lock:
+            self.subscribers[sub.sub_id] = sub
+
+    def unregister_subscriber(self, sub_id: str) -> None:
+        with self.lock:
+            sub = self.subscribers.pop(sub_id, None)
+            if sub is not None:
+                sub.closed.set()
+            for pending in self.pending.values():
+                pending.claim_event.set()
+
+    def close_all_subscribers(self) -> None:
+        with self.lock:
+            subs = list(self.subscribers.values())
+            self.subscribers.clear()
+            for pending in self.pending.values():
+                pending.claim_event.set()
+        for sub in subs:
+            sub.closed.set()
+            try:
+                sub.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    @staticmethod
+    def _is_socket_eof(sock: Any) -> bool:
+        try:
+            readable, _, _ = select.select([sock], [], [], 0)
+            if not readable:
+                return False
+            peek = sock.recv(1, socket.MSG_PEEK)
+            return peek == b""
+        except (OSError, ValueError):
+            return True
+
+    def _send_sse(self, sub: SSESubscriber, raw: bytes) -> bool:
+        with sub.write_lock:
+            if sub.closed.is_set() or self._is_socket_eof(sub.sock):
+                self.unregister_subscriber(sub.sub_id)
+                return False
+            try:
+                sub.wfile.write(raw)
+                sub.wfile.flush()
+                return True
+            except (OSError, ValueError):
+                self.unregister_subscriber(sub.sub_id)
+                return False
+
+    def broadcast_sse(self, event: dict[str, Any]) -> list[SSESubscriber]:
+        raw = f"data: {json.dumps(event, ensure_ascii=False)}\n\n".encode("utf-8")
+        with self.lock:
+            subs = list(self.subscribers.values())
+        surviving: list[SSESubscriber] = []
+        for sub in subs:
+            if self._send_sse(sub, raw):
+                surviving.append(sub)
+        return surviving
+
+    def _record_recent_decision(self, req_id: str, decision: str) -> None:
+        now = time.monotonic()
+        self.recent_decisions[req_id] = (decision, now)
+        if len(self.recent_decisions) > self.RECENT_DECISION_MAX:
+            cutoff = now - self.RECENT_DECISION_TTL_SEC
+            expired_ids = [k for k, (_, ts) in self.recent_decisions.items() if ts < cutoff]
+            for k in expired_ids:
+                self.recent_decisions.pop(k, None)
+            while len(self.recent_decisions) > self.RECENT_DECISION_MAX:
+                oldest = next(iter(self.recent_decisions))
+                self.recent_decisions.pop(oldest, None)
+
+    def _route_to_sse_or_fallback(
+        self, pending: PendingRequest, card_text: str, send_tg_card: Callable[[], int]
+    ) -> None:
+        if pending.thread_id and self.approver_enabled:
+            pending_event = {
+                "type": "pending",
+                "request_id": pending.request_id,
+                "kind": pending.kind,
+                "thread_id": pending.thread_id,
+                "source_host": pending.source_host,
+                "action": pending.action,
+                "summary": pending.summary,
+                "description": pending.description,
+                "params": pending.params,
+                "param_regex": pending.param_regex,
+                "argv": pending.argv,
+                "card_text": card_text,
+                "expires_at": pending.expires_at,
+            }
+            surviving = self.broadcast_sse(pending_event)
+            surviving_ids = [s.sub_id for s in surviving]
+            if surviving_ids:
+                deadline = time.monotonic() + self.claim_grace_sec
+                while True:
+                    with self.lock:
+                        if pending.claimed_by is not None or pending.decision is not None:
+                            break
+                        still_live = [
+                            self.subscribers[sid] for sid in surviving_ids if sid in self.subscribers
+                        ]
+                        if not still_live:
+                            break
+                        named_live = {s.slave_id for s in still_live if s.slave_id}
+                        unnamed_live_count = sum(1 for s in still_live if not s.slave_id)
+                        named_uncovered = named_live - pending.nacked_by
+                        unmatched_nacks = len(pending.nacked_by - named_live)
+                        if not named_uncovered and unmatched_nacks >= unnamed_live_count:
+                            break
+                        pending.claim_event.clear()
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    pending.claim_event.wait(timeout=remaining)
+            with self.lock:
+                if pending.claimed_by is None and pending.decision is None:
+                    pending.fallback_active = True
+        else:
+            with self.lock:
+                pending.fallback_active = True
+
+        if pending.fallback_active:
+            if not self.tg or not self.chat_id:
+                raise RuntimeError(
+                    "Telegram broker is not configured (set TG_BOT_TOKEN and TG_ALLOWED_USER_ID)."
+                )
+            pending.message_id = send_tg_card()
+
+    def _broadcast_resolved(
+        self, pending: PendingRequest, decision: str, status_label: str, decided_by: str | None
+    ) -> None:
+        if not self.approver_enabled:
+            return
+        self.broadcast_sse(
+            {
+                "type": "resolved",
+                "request_id": pending.request_id,
+                "decision": decision,
+                "status_label": status_label,
+                "decided_by": decided_by,
+            }
+        )
 
     def write_audit(self, entry: dict[str, Any]) -> None:
         try:
@@ -856,7 +1064,9 @@ class BrokerState:
                 else:
                     pending.decision = "rejected"
                     answer_text = "❌ Rejected"
+                pending.decided_by = "telegram"
                 pending.event.set()
+                pending.claim_event.set()
 
         if answer_text and self.tg:
             threading.Thread(
@@ -967,43 +1177,59 @@ class BrokerState:
         }
 
     def execute_propose(
-        self, name: str, spec: dict[str, Any], summary: str, source_host: str, timeout_sec: int
+        self,
+        name: str,
+        spec: dict[str, Any],
+        summary: str,
+        source_host: str,
+        timeout_sec: int,
+        thread_id: str = "",
     ) -> dict[str, Any]:
-        if not self.tg or not self.chat_id:
-            raise RuntimeError("Telegram broker is not configured (set TG_BOT_TOKEN and TG_ALLOWED_USER_ID).")
-
         req_id = uuid.uuid4().hex
         pending = PendingRequest(
             request_id=req_id,
-            action=f"propose:{name}",
+            action=name,
             params={},
             summary=summary,
             source_host=source_host,
             argv=spec["argv"],
             cwd=spec.get("cwd"),
             expires_at=time.time() + timeout_sec,
+            kind="propose",
+            thread_id=thread_id,
+            description=str(spec.get("description", "")),
+            param_regex=dict(spec.get("params", {})),
         )
         with self.lock:
             self.pending[req_id] = pending
 
         card_text = format_propose_card(req_id, source_host, name, spec, summary)
         try:
-            pending.message_id = self.tg.send_propose_card(
-                self.chat_id, req_id, source_host, name, spec, summary
+            self._route_to_sse_or_fallback(
+                pending,
+                card_text,
+                send_tg_card=lambda: self.tg.send_propose_card(  # type: ignore[union-attr]
+                    self.chat_id, req_id, source_host, name, spec, summary
+                ),
             )
             signaled = pending.event.wait(timeout=timeout_sec)
             with self.lock:
                 if not signaled or pending.decision is None:
                     pending.decision = "expired"
+                    pending.decided_by = "timeout"
                 decision = pending.decision
+                decided_by = pending.decided_by
+                self._record_recent_decision(req_id, decision)
                 self.pending.pop(req_id, None)
 
+            status_label = format_decision_label(pending.kind, pending.oneshot, decision)
+            self._broadcast_resolved(pending, decision, status_label, decided_by)
+
             if decision not in ("approved", "approved_auto"):
-                status_text = "❌ 已拒绝" if decision == "rejected" else "⏱ 已超时（默认拒绝）"
-                if pending.message_id is not None:
+                if pending.message_id is not None and self.tg and self.chat_id:
                     threading.Thread(
                         target=self.tg.update_card,
-                        args=(self.chat_id, pending.message_id, status_text, card_text),
+                        args=(self.chat_id, pending.message_id, status_label, card_text),
                         daemon=True,
                     ).start()
                 self.write_audit(
@@ -1012,6 +1238,7 @@ class BrokerState:
                         "request_id": req_id,
                         "action": name,
                         "decision": decision,
+                        "decided_by": decided_by,
                         "source_host": source_host,
                     }
                 )
@@ -1025,11 +1252,10 @@ class BrokerState:
                 spec_to_save["message_id"] = pending.message_id
             with self.lock:
                 save_local_action(self.local_policy_path, name, spec_to_save)
-            approved_label = "⚡ 已批准（长期免审）" if auto_approve else "✅ 已批准（每次确认）"
-            if pending.message_id is not None:
+            if pending.message_id is not None and self.tg and self.chat_id:
                 threading.Thread(
                     target=self.tg.update_card,
-                    args=(self.chat_id, pending.message_id, approved_label, card_text),
+                    args=(self.chat_id, pending.message_id, status_label, card_text),
                     daemon=True,
                 ).start()
             self.write_audit(
@@ -1039,6 +1265,7 @@ class BrokerState:
                     "action": name,
                     "action_id": req_id[:8],
                     "auto_approve": auto_approve,
+                    "decided_by": decided_by,
                     "source_host": source_host,
                     "argv": spec["argv"],
                 }
@@ -1056,28 +1283,34 @@ class BrokerState:
                 self.pending.pop(req_id, None)
 
     def execute_request(self, pending: PendingRequest, timeout_sec: int) -> dict[str, Any]:
-        if not self.tg or not self.chat_id:
-            raise RuntimeError("Telegram broker is not configured (set TG_BOT_TOKEN and TG_ALLOWED_USER_ID).")
-
         with self.lock:
             self.pending[pending.request_id] = pending
 
         card_text = format_approval_card(pending)
         try:
-            pending.message_id = self.tg.send_approval_card(self.chat_id, pending)
+            self._route_to_sse_or_fallback(
+                pending,
+                card_text,
+                send_tg_card=lambda: self.tg.send_approval_card(self.chat_id, pending),  # type: ignore[union-attr]
+            )
             signaled = pending.event.wait(timeout=timeout_sec)
             with self.lock:
                 if not signaled or pending.decision is None:
                     pending.decision = "expired"
+                    pending.decided_by = "timeout"
                 decision = pending.decision
+                decided_by = pending.decided_by
+                self._record_recent_decision(pending.request_id, decision)
                 self.pending.pop(pending.request_id, None)
 
+            status_label = format_decision_label(pending.kind, pending.oneshot, decision)
+            self._broadcast_resolved(pending, decision, status_label, decided_by)
+
             if decision not in ("approved", "approved_auto"):
-                status_text = "❌ 已拒绝" if decision == "rejected" else "⏱ 已超时（默认拒绝）"
-                if pending.message_id is not None:
+                if pending.message_id is not None and self.tg and self.chat_id:
                     threading.Thread(
                         target=self.tg.update_card,
-                        args=(self.chat_id, pending.message_id, status_text, card_text),
+                        args=(self.chat_id, pending.message_id, status_label, card_text),
                         daemon=True,
                     ).start()
                 self.write_audit(
@@ -1086,6 +1319,7 @@ class BrokerState:
                         "request_id": pending.request_id,
                         "action": pending.action,
                         "decision": decision,
+                        "decided_by": decided_by,
                         "source_host": pending.source_host,
                     }
                 )
@@ -1122,15 +1356,15 @@ class BrokerState:
                         "event": "action_promoted_auto_approve",
                         "request_id": pending.request_id,
                         "action": pending.action,
+                        "decided_by": decided_by,
                         "source_host": pending.source_host,
                     }
                 )
 
-            approved_label = "⚡ 已批准（后续免审 + 静音审计）" if promoted else "✅ 已批准"
-            if pending.message_id is not None:
+            if pending.message_id is not None and self.tg and self.chat_id:
                 threading.Thread(
                     target=self.tg.update_card,
-                    args=(self.chat_id, pending.message_id, approved_label, card_text),
+                    args=(self.chat_id, pending.message_id, status_label, card_text),
                     daemon=True,
                 ).start()
 
@@ -1152,6 +1386,7 @@ class BrokerState:
                     "event": "request_executed",
                     "request_id": pending.request_id,
                     "action": pending.action,
+                    "decided_by": decided_by,
                     "source_host": pending.source_host,
                     "returncode": proc.returncode,
                 }
@@ -1188,19 +1423,110 @@ def make_handler(state: BrokerState) -> type[BaseHTTPRequestHandler]:
             expected = f"Bearer {state.shared_secret}"
             return hmac.compare_digest(auth, expected)
 
+        def _check_approver_auth(self, path_only: str) -> bool:
+            if not state.approver_enabled:
+                state.write_audit(
+                    {
+                        "event": "unauthorized_approver_api",
+                        "path": path_only,
+                        "reason": "approver_disabled",
+                        "remote": self.address_string(),
+                    }
+                )
+                return False
+            auth = self.headers.get("Authorization", "")
+            expected = f"Bearer {state.approver_secret}"
+            if hmac.compare_digest(auth, expected):
+                return True
+            state.write_audit(
+                {
+                    "event": "unauthorized_approver_api",
+                    "path": path_only,
+                    "reason": "invalid_token",
+                    "remote": self.address_string(),
+                }
+            )
+            return False
+
         def do_GET(self) -> None:
-            if self.path == "/healthz":
+            parsed = urllib.parse.urlsplit(self.path)
+            path_only = parsed.path
+
+            if path_only == "/healthz":
+                with state.lock:
+                    active_subs = len(state.subscribers)
                 self._send_json(
                     200,
                     {
                         "ok": True,
                         "telegram_configured": bool(state.tg and state.chat_id),
                         "policy_file": str(state.policy_path),
+                        "approver_sse_enabled": state.approver_enabled,
+                        "active_sse_subscribers": active_subs,
                     },
                 )
                 return
 
-            if self.path == "/v1/actions":
+            if path_only == "/v1/events":
+                if not self._check_approver_auth(path_only):
+                    self._send_json(403, {"error": "unauthorized"})
+                    return
+                query = urllib.parse.parse_qs(parsed.query)
+                slave_id = (
+                    (query.get("slave_id", [""])[0] if query.get("slave_id") else "")
+                    or self.headers.get("X-Slave-Id", "")
+                    or ""
+                ).strip()
+                sub = SSESubscriber(
+                    sub_id=uuid.uuid4().hex[:12],
+                    slave_id=slave_id,
+                    wfile=self.wfile,
+                    sock=self.connection,
+                )
+                self.close_connection = True
+                try:
+                    self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                except OSError:
+                    pass
+                try:
+                    self.connection.settimeout(5.0)
+                except OSError:
+                    pass
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Connection", "keep-alive")
+                self.send_header("X-Accel-Buffering", "no")
+                self.end_headers()
+                state.register_subscriber(sub)
+                try:
+                    if not state._send_sse(sub, b": connected\n\n"):
+                        return
+                    last_ping = time.monotonic()
+                    while not sub.closed.is_set() and not state.stop_event.is_set():
+                        try:
+                            readable, _, _ = select.select([self.connection], [], [], 0.5)
+                        except (OSError, ValueError):
+                            break
+                        if readable:
+                            try:
+                                peek = self.connection.recv(1, socket.MSG_PEEK)
+                                if peek == b"":
+                                    break
+                                # Drain any unexpected client bytes so select does not spin.
+                                self.connection.recv(1024)
+                            except OSError:
+                                break
+                        now = time.monotonic()
+                        if now - last_ping >= 15.0:
+                            if not state._send_sse(sub, b": ping\n\n"):
+                                break
+                            last_ping = now
+                finally:
+                    state.unregister_subscriber(sub.sub_id)
+                return
+
+            if path_only == "/v1/actions":
                 if not self._check_auth():
                     self._send_json(401, {"error": "unauthorized"})
                     return
@@ -1234,26 +1560,143 @@ def make_handler(state: BrokerState) -> type[BaseHTTPRequestHandler]:
 
             self._send_json(404, {"error": "not_found"})
 
+        def _read_json_body(self) -> dict[str, Any] | None:
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(length).decode("utf-8") if length else "{}"
+                body = json.loads(raw)
+                if not isinstance(body, dict):
+                    self._send_json(400, {"error": "invalid JSON: expected object"})
+                    return None
+                return body
+            except Exception as exc:
+                self._send_json(400, {"error": f"invalid JSON: {exc}"})
+                return None
+
         def do_POST(self) -> None:
-            if self.path not in ("/v1/request", "/v1/propose", "/v1/exec"):
+            path_only = urllib.parse.urlsplit(self.path).path
+
+            if path_only in ("/v1/claim", "/v1/decide"):
+                if not self._check_approver_auth(path_only):
+                    self._send_json(403, {"error": "unauthorized"})
+                    return
+                body = self._read_json_body()
+                if body is None:
+                    return
+
+                if path_only == "/v1/claim":
+                    req_id = str(body.get("request_id", "") or "").strip()
+                    slave_id = str(body.get("slave_id", "") or "").strip()
+                    claim = bool(body.get("claim", True))
+                    if not req_id or not slave_id:
+                        self._send_json(400, {"error": "request_id and slave_id are required"})
+                        return
+                    with state.lock:
+                        pending = state.pending.get(req_id)
+                        if pending is None:
+                            if claim and req_id in state.recent_decisions:
+                                self._send_json(409, {"claimed": False, "reason": "already_resolved"})
+                            else:
+                                self._send_json(404, {"error": "not_found_or_expired"})
+                            return
+                        if claim:
+                            if pending.decision is not None:
+                                self._send_json(409, {"claimed": False, "reason": "already_resolved"})
+                                return
+                            if pending.fallback_active:
+                                self._send_json(409, {"claimed": False, "reason": "fallback_active"})
+                                return
+                            if pending.claimed_by is not None:
+                                self._send_json(
+                                    409,
+                                    {
+                                        "claimed": False,
+                                        "reason": "already_claimed",
+                                        "claimed_by": pending.claimed_by,
+                                    },
+                                )
+                                return
+                            pending.claimed_by = slave_id
+                            pending.claim_event.set()
+                            self._send_json(200, {"claimed": True})
+                            return
+                        pending.nacked_by.add(slave_id)
+                        pending.claim_event.set()
+                        self._send_json(200, {"nacked": True})
+                    return
+
+                # POST /v1/decide
+                req_id = str(body.get("request_id", "") or "").strip()
+                raw_decision = str(body.get("decision", "") or "").strip()
+                slave_id = str(body.get("slave_id", "") or "").strip() or "unknown"
+                actor_tg_user_id = str(body.get("actor_tg_user_id", "") or "").strip()
+                if not req_id:
+                    self._send_json(400, {"error": "request_id is required"})
+                    return
+                if raw_decision not in ("approve", "approve_auto", "reject"):
+                    self._send_json(400, {"error": "invalid_decision"})
+                    return
+                if actor_tg_user_id or state.require_actor_id:
+                    if not state.allowed_user_id or actor_tg_user_id != state.allowed_user_id:
+                        state.write_audit(
+                            {
+                                "event": "unauthorized_approver_actor",
+                                "request_id": req_id,
+                                "slave_id": slave_id,
+                                "actor_tg_user_id": actor_tg_user_id,
+                            }
+                        )
+                        self._send_json(403, {"error": "unauthorized_actor"})
+                        return
+                decision_map = {
+                    "approve": "approved",
+                    "approve_auto": "approved_auto",
+                    "reject": "rejected",
+                }
+                mapped = decision_map[raw_decision]
+                with state.lock:
+                    pending = state.pending.get(req_id)
+                    if pending is None:
+                        prev = state.recent_decisions.get(req_id)
+                        if prev is not None:
+                            self._send_json(409, {"error": "already_resolved", "decision": prev[0]})
+                        else:
+                            self._send_json(404, {"error": "not_found_or_expired"})
+                        return
+                    if raw_decision == "approve_auto" and pending.oneshot:
+                        self._send_json(400, {"error": "oneshot_cannot_auto_approve"})
+                        return
+                    if pending.decision is not None:
+                        self._send_json(409, {"error": "already_resolved", "decision": pending.decision})
+                        return
+                    pending.decision = mapped
+                    pending.decided_by = f"t3code:{slave_id}"
+                    status_label = format_decision_label(pending.kind, pending.oneshot, pending.decision)
+                    pending.event.set()
+                    pending.claim_event.set()
+                self._send_json(
+                    200,
+                    {"ok": True, "decision": mapped, "status_label": status_label},
+                )
+                return
+
+            if path_only not in ("/v1/request", "/v1/propose", "/v1/exec"):
                 self._send_json(404, {"error": "not_found"})
                 return
             if not self._check_auth():
                 self._send_json(401, {"error": "unauthorized"})
                 return
 
-            try:
-                length = int(self.headers.get("Content-Length", "0"))
-                body = json.loads(self.rfile.read(length).decode("utf-8"))
-            except Exception as exc:
-                self._send_json(400, {"error": f"invalid JSON: {exc}"})
+            body = self._read_json_body()
+            if body is None:
                 return
 
             source_host = str(body.get("source_host", "")).strip() or socket.gethostname()
+            thread_id = str(body.get("thread_id", "") or "").strip()
             timeout_sec = int(body.get("timeout", state.default_timeout))
             timeout_sec = max(10, min(timeout_sec, 600))
 
-            if self.path == "/v1/exec":
+            if path_only == "/v1/exec":
                 summary = str(body.get("summary", "")).strip() or "One-shot command"
                 try:
                     argv, cwd = validate_oneshot_exec(body)
@@ -1270,6 +1713,8 @@ def make_handler(state: BrokerState) -> type[BaseHTTPRequestHandler]:
                     cwd=cwd,
                     expires_at=time.time() + timeout_sec,
                     oneshot=True,
+                    kind="exec",
+                    thread_id=thread_id,
                 )
                 try:
                     result = state.execute_request(pending, timeout_sec)
@@ -1279,7 +1724,7 @@ def make_handler(state: BrokerState) -> type[BaseHTTPRequestHandler]:
                     self._send_json(500, {"error": str(exc)})
                 return
 
-            if self.path == "/v1/propose":
+            if path_only == "/v1/propose":
                 name = str(body.get("action", "")).strip()
                 summary = str(body.get("summary", "")).strip() or f"Register action {name}"
                 try:
@@ -1289,7 +1734,9 @@ def make_handler(state: BrokerState) -> type[BaseHTTPRequestHandler]:
                     self._send_json(400, {"error": str(exc)})
                     return
                 try:
-                    result = state.execute_propose(name, cleaned, summary, source_host, timeout_sec)
+                    result = state.execute_propose(
+                        name, cleaned, summary, source_host, timeout_sec, thread_id=thread_id
+                    )
                     code = 200 if result["status"] == "approved" else 403
                     self._send_json(code, result)
                 except Exception as exc:
@@ -1320,6 +1767,8 @@ def make_handler(state: BrokerState) -> type[BaseHTTPRequestHandler]:
                 argv=argv,
                 cwd=cwd,
                 expires_at=time.time() + timeout_sec,
+                kind="request",
+                thread_id=thread_id,
             )
 
             try:
@@ -1338,6 +1787,11 @@ def make_handler(state: BrokerState) -> type[BaseHTTPRequestHandler]:
     return Handler
 
 
+class BrokerHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
 def main() -> int:
     config_file = Path(os.environ.get("AGENT_BROKER_CONFIG", str(DEFAULT_CONFIG_FILE)))
     cfg = load_env_file(config_file)
@@ -1349,7 +1803,14 @@ def main() -> int:
     poller = threading.Thread(target=state.poll_telegram, name="tg-poller", daemon=True)
     poller.start()
 
-    server = ThreadingHTTPServer((host, port), make_handler(state))
+    server = BrokerHTTPServer((host, port), make_handler(state))
+
+    def _handle_sigterm(signum: int, frame: Any) -> None:
+        state.stop_event.set()
+        state.close_all_subscribers()
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, _handle_sigterm)
     sys.stderr.write(f"[agent-broker] listening on http://{host}:{port}\n")
     try:
         server.serve_forever()
@@ -1357,6 +1818,7 @@ def main() -> int:
         pass
     finally:
         state.stop_event.set()
+        state.close_all_subscribers()
         server.server_close()
     return 0
 
