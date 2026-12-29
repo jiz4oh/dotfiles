@@ -107,6 +107,7 @@ def main(argv: list[str]) -> int:
     cfg = load_client_config()
     base_url = cfg.get("AGENT_BROKER_URL", "http://127.0.0.1:18790")
     secret = cfg.get("AGENT_BROKER_SECRET", "")
+    thread_id = os.environ.get("T3CODE_THREAD_ID", "").strip()
 
     if args.cmd == "list":
         status, body = api_call(base_url, "/v1/actions", secret, timeout=15)
@@ -128,6 +129,8 @@ def main(argv: list[str]) -> int:
         }
         if args.cwd:
             payload["cwd"] = args.cwd
+        if thread_id:
+            payload["thread_id"] = thread_id
         status, body = api_call(base_url, "/v1/exec", secret, payload=payload, timeout=args.timeout + 30)
         print(json.dumps(body, indent=2, ensure_ascii=False))
         if status == 200 and body.get("status") == "approved":
@@ -159,6 +162,8 @@ def main(argv: list[str]) -> int:
         }
         if args.cwd:
             payload["cwd"] = args.cwd
+        if thread_id:
+            payload["thread_id"] = thread_id
         status, body = api_call(base_url, "/v1/propose", secret, payload=payload, timeout=args.timeout + 30)
         print(json.dumps(body, indent=2, ensure_ascii=False))
         return 0 if status == 200 and body.get("status") == "approved" else 1
@@ -171,17 +176,21 @@ def main(argv: list[str]) -> int:
         k, v = item.split("=", 1)
         params[k] = v
 
+    request_payload: dict[str, object] = {
+        "action": args.action,
+        "params": params,
+        "summary": args.summary,
+        "source_host": socket.gethostname(),
+        "timeout": args.timeout,
+    }
+    if thread_id:
+        request_payload["thread_id"] = thread_id
+
     status, body = api_call(
         base_url,
         "/v1/request",
         secret,
-        payload={
-            "action": args.action,
-            "params": params,
-            "summary": args.summary,
-            "source_host": socket.gethostname(),
-            "timeout": args.timeout,
-        },
+        payload=request_payload,
         timeout=args.timeout + 30,
     )
     print(json.dumps(body, indent=2, ensure_ascii=False))
