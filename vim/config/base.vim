@@ -216,7 +216,7 @@ set wildignore+=*.gba,*.sfc,*.078,*.nds,*.smd,*.smc
 set wildignore+=*.linux2,*.win32,*.darwin,*.freebsd,*.linux,*.android
 " others
 set backspace=indent,eol,start         " make that backspace key work the way it should
-set whichwrap+=<,>,h,l
+"set whichwrap+=<,>,h,l
 if !exists('$SSH_TTY')
   set clipboard+=unnamed
 end

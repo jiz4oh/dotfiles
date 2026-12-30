@@ -6,4 +6,5 @@ bundle/
 spell/
 .netrwhist
 pack/
+nvim-pack-lock.json
 messages.txt
