@@ -103,6 +103,7 @@ bin/add_skill
 .agents/skills/**
 .agents/roles
 .agents/roles/**
+.agents/pstack-models.md
 bin/role-payload
 .agents/hooks
 .agents/hooks/**
