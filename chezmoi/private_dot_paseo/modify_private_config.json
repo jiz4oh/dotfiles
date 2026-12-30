@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Idempotently ensure managed Paseo agentProfiles exist in ~/.paseo/config.json."""
+
+import json
+import sys
+
+MANAGED_PROFILES = [
+    {
+        "id": "fast-flash",
+        "name": "Fast Flash (DeepSeek v4.1)",
+        "provider": "opencode",
+        "model": "magpie/auto/deepseek-v4.1-flash",
+        "modeId": "build",
+        "thinkingOptionId": "low",
+        "notes": "简单/机械/高频子任务首选：日志汇总、文件检索、格式整理、轻量脚本与只读盘点。复杂架构决策、跨仓改造与高风险操作勿用此 profile。",
+    },
+]
+
+
+def main() -> int:
+    raw = sys.stdin.read()
+    if not raw.strip():
+        sys.stderr.write("modify_private_config.json: empty stdin, refusing to overwrite\n")
+        return 1
+
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        sys.stderr.write("modify_private_config.json: top-level JSON must be an object\n")
+        return 1
+
+    daemon = data.get("daemon")
+    if daemon is None:
+        daemon = {}
+        data["daemon"] = daemon
+    elif not isinstance(daemon, dict):
+        sys.stderr.write("modify_private_config.json: daemon must be an object\n")
+        return 1
+
+    profiles = daemon.get("agentProfiles")
+    if profiles is None:
+        profiles = []
+        daemon["agentProfiles"] = profiles
+    elif not isinstance(profiles, list):
+        sys.stderr.write("modify_private_config.json: daemon.agentProfiles must be a list\n")
+        return 1
+
+    changed = False
+    for managed in MANAGED_PROFILES:
+        target_id = managed["id"]
+        idx = next(
+            (i for i, item in enumerate(profiles) if isinstance(item, dict) and item.get("id") == target_id),
+            None,
+        )
+        if idx is None:
+            profiles.append(managed)
+            changed = True
+        elif profiles[idx] != managed:
+            profiles[idx] = managed
+            changed = True
+
+    if not changed:
+        sys.stdout.write(raw)
+        return 0
+
+    sys.stdout.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
