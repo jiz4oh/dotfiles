@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Ensure packed OpenCode can import `@opencode/ai/...`.
+# The bun-packed CLI resolves packages from its install tree (not ~/.config).
+# Relink on every start so mise upgrades keep TypeSafe working without manual steps.
+set -euo pipefail
+
+src="${OPENCODE_AI_PACKAGE:-$HOME/.config/opencode/node_modules/@opencode/ai}"
+if [[ ! -f "$src/package.json" ]]; then
+  echo "opencode-ensure-ai-provider: missing $src — run: cd ~/.config/opencode && npm i @opencode/ai" >&2
+  exit 0
+fi
+
+install_root="${OPENCODE_INSTALL_NODE_MODULES:-}"
+if [[ -z "$install_root" ]]; then
+  if [[ -d "$HOME/.local/share/mise/installs/opencode/latest/node_modules" ]]; then
+    install_root="$HOME/.local/share/mise/installs/opencode/latest/node_modules"
+  else
+    echo "opencode-ensure-ai-provider: no opencode node_modules found" >&2
+    exit 0
+  fi
+fi
+
+link_into() {
+  local base="$1"
+  [[ -d "$base" ]] || return 0
+  local dest="$base/@opencode/ai"
+  mkdir -p "$base/@opencode"
+  if [[ -L "$dest" ]]; then
+    [[ "$(readlink "$dest")" == "$src" ]] && return 0
+    rm -f "$dest"
+  elif [[ -e "$dest" ]]; then
+    return 0
+  fi
+  ln -sfn "$src" "$dest"
+}
+
+link_into "$install_root"
+# aube nests
+if [[ -d "$install_root/.mise" ]]; then
+  link_into "$install_root/.mise/node_modules"
+  shopt -s nullglob
+  for nest in "$install_root"/.mise/@opencode+cli@*/node_modules \
+              "$install_root"/.mise/@opencode+cli-darwin-arm64@*/node_modules; do
+    link_into "$nest"
+  done
+  shopt -u nullglob
+fi

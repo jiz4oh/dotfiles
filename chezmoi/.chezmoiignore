@@ -91,6 +91,7 @@ bin/agent-broker
 bin/process-compose-daemon
 bin/pcctl
 bin/opencode-server
+bin/opencode-ensure-ai-provider
 bin/opencode-env
 Library/LaunchAgents/dev.jiz4oh.opencode-env.plist
 .config/process-compose
