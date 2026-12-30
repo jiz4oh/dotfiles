@@ -32,7 +32,7 @@ op_timeout() {
   pid=$!
   ( sleep "$OP_TIMEOUT"; kill "$pid" 2>/dev/null ) >/dev/null 2>&1 &
   watcher=$!
-  wait "$pid"
+  wait "$pid" 2>/dev/null
   rc=$?
   { kill "$watcher"; wait "$watcher"; } 2>/dev/null
   return "$rc"
@@ -50,6 +50,10 @@ else
   fi
   if [ ! -t 0 ] && [ ! -t 1 ] && [ ! -t 2 ]; then
     warn "no terminal for 1Password unlock prompt, keeping existing files"
+    exit 0
+  fi
+  if ! op_timeout whoami >/dev/null; then
+    warn "1Password locked, authorization cancelled, or timed out; keeping existing files"
     exit 0
   fi
 fi

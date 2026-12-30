@@ -43,7 +43,7 @@ op_timeout() {
   pid=$!
   ( sleep "$OP_TIMEOUT"; kill "$pid" 2>/dev/null ) >/dev/null 2>&1 &
   watcher=$!
-  wait "$pid"
+  wait "$pid" 2>/dev/null
   rc=$?
   { kill "$watcher"; wait "$watcher"; } 2>/dev/null
   return "$rc"
@@ -65,6 +65,10 @@ else
   # app 集成读取时会弹解锁确认；无终端（agent、定时任务）时没人点，直接跳过
   if [ ! -t 0 ] && [ ! -t 1 ] && [ ! -t 2 ]; then
     warn "no terminal for 1Password unlock prompt, keep existing cache: $CACHE_FILE"
+    exit 0
+  fi
+  if ! op_timeout whoami >/dev/null; then
+    warn "1Password locked, authorization cancelled, or timed out, keep existing cache: $CACHE_FILE"
     exit 0
   fi
 fi
