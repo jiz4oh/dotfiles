@@ -17,22 +17,7 @@
   refreshPeriod = "72h"
   clone.args = ["--filter=blob:none"]
   pull.args = ["--ff-only"]
-  x.skills = [
-    "reframe=skills/reframe",
-    "sharpen=skills/sharpen",
-    "in-your-own-words=skills/in-your-own-words",
-    "how=skills/how",
-    "why=skills/why",
-    "blast-radius=skills/blast-radius",
-    "architect=skills/architect",
-    "interrogate=skills/interrogate",
-    "arena=skills/arena",
-    "poteto-mode=skills/poteto-mode",
-    "no-prose=skills/no-prose",
-    "benchmark-checklist=skills/benchmark-checklist",
-    "create-verification-skill=skills/create-verification-skill",
-    "maintain-verification-skill=skills/maintain-verification-skill",
-  ]
+  x.skills = ["*=skills"]
 
 [".agents/skill-sources/Waza"]
   type = "git-repo"
@@ -41,14 +26,12 @@
   clone.args = ["--filter=blob:none"]
   pull.args = ["--ff-only"]
   x.skills = [
-    "hunt=skills/hunt",
     "ui=skills/ui",
-    "read=skills/read",
     "think=skills/think",
     "check=skills/check",
     "learn=skills/learn",
   ]
-  x.disable_model_invocation = ["hunt", "ui", "read", "think", "check", "learn"]
+  x.disable_model_invocation = ["ui", "think", "check", "learn"]
 
 [".agents/skill-sources/mattpocock"]
   type = "git-repo"
@@ -60,6 +43,7 @@
     "grilling=skills/productivity/grilling",
     "writing-for-agents=skills/productivity/writing-for-agents",
   ]
+  x.disable_model_invocation = ["grilling"]
 
 [".agents/skill-sources/swiftui"]
   type = "git-repo"
@@ -68,6 +52,7 @@
   clone.args = ["--filter=blob:none"]
   pull.args = ["--ff-only"]
   x.skills = ["swiftui-pro=swiftui-pro"]
+  x.disable_model_invocation = ["swiftui-pro"]
 
 [".agents/skills/tg-cli"]
   type = "git-repo"
@@ -90,15 +75,6 @@
   clone.args = ["--filter=blob:none"]
   pull.args = ["--ff-only"]
 
-[".agents/skill-sources/ffmpeg-skill"]
-  type = "git-repo"
-  url = "https://github.com/kajisho5/ffmpeg-skill"
-  refreshPeriod = "72h"
-  clone.args = ["--filter=blob:none"]
-  pull.args = ["--ff-only"]
-  x.skills = ["ffmpeg-skill=."]
-  x.disable_model_invocation = ["ffmpeg-skill"]
-
 [".agents/skill-sources/answer-me-with-html"]
   type = "git-repo"
   url = "https://github.com/QingYunA/answer-me-with-html"
@@ -106,6 +82,7 @@
   clone.args = ["--filter=blob:none"]
   pull.args = ["--ff-only"]
   x.skills = ["answer-me-with-html=skills/answer-me-with-html"]
+  x.disable_model_invocation = ["answer-me-with-html"]
 
 [".agents/skill-sources/janestreet"]
   type = "git-repo"
@@ -114,6 +91,7 @@
   clone.args = ["--filter=blob:none"]
   pull.args = ["--ff-only"]
   x.skills = ["socratic-tutor=socratic-tutor"]
+  x.disable_model_invocation = ["socratic-tutor"]
 
 [".agents/skill-sources/ast-grep"]
   type = "git-repo"
@@ -125,6 +103,7 @@
     "ast-grep=ast-grep/skills/ast-grep",
     "ast-grep-outline=ast-grep/skills/ast-grep-outline",
   ]
+  x.disable_model_invocation = ["ast-grep", "ast-grep-outline"]
 
 [".agents/skill-sources/ibelick"]
   type = "git-repo"
@@ -137,6 +116,28 @@
   ]
   x.disable_model_invocation = ["extract-taste"]
 
+[".agents/skill-sources/impeccable"]
+  type = "git-repo"
+  url = "https://github.com/pbakaus/impeccable"
+  refreshPeriod = "72h"
+  clone.args = ["--filter=blob:none"]
+  pull.args = ["--ff-only"]
+  x.skills = [
+    "impeccable=.agents/skills/impeccable",
+  ]
+  x.disable_model_invocation = ["impeccable"]
+
+[".agents/skill-sources/shuorenhua"]
+  type = "git-repo"
+  url = "https://github.com/MrGeDiao/shuorenhua"
+  refreshPeriod = "72h"
+  clone.args = ["--filter=blob:none"]
+  pull.args = ["--ff-only"]
+  x.skills = [
+    "shuorenhua=skills/shuorenhua",
+  ]
+  x.disable_model_invocation = ["shuorenhua"]
+
 [".agents/skill-sources/private-skills"]
   type = "git-repo"
   url = "git@github.com:jiz4oh/private-skills.git"
@@ -144,6 +145,7 @@
   clone.args = ["--filter=blob:none"]
   pull.args = ["--ff-only"]
   x.skills = ["*=skills"]
+  x.disable_model_invocation = ["qiaogram-livee2e"]
 {{- if eq .chezmoi.os "darwin" }}
 
 [".agents/skill-sources/ego-lite"]

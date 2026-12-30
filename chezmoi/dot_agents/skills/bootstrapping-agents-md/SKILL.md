@@ -1,6 +1,7 @@
 ---
 name: bootstrapping-agents-md
 description: 在进入缺少或过时 AGENTS.md 的仓库、需要通过仓库扫描加短采访生成首版 AGENTS.md、或需要对现有 AGENTS.md 做精简 patch 收敛时使用。触发词包括 AGENTS 初始化、AGENTS refine、repo 约束、monorepo 规则、采访用户、patch AGENTS。
+disable-model-invocation: true
 ---
 
 # 初始化 AGENTS.md

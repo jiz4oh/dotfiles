@@ -11,7 +11,7 @@ if [[ ! -f "$manifest" ]]; then
   exit 0
 fi
 
-chezmoi_source="$(chezmoi source-path)"
+chezmoi_source="$(chezmoi source-path 2>/dev/null || echo "$HOME/.local/share/chezmoi/chezmoi")"
 skill_source="$chezmoi_source/.chezmoitemplates/skills"
 
 if [[ ! -d "$skill_source" ]]; then
